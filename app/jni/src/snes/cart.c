@@ -41,9 +41,14 @@ void cart_load(Cart* cart, int type, uint8_t* rom, int romSize, int ramSize) {
   if(cart->rom != NULL) free(cart->rom);
   cart->rom = (uint8_t*)malloc(romSize);
   cart->romSize = romSize;
-  assert(ramSize == cart->ramSize);
-  memset(cart->ram, 0, ramSize);
-  cart->ramSize = ramSize;
+  if (ramSize != cart->ramSize) {
+    // zelda3's own carts are always 8kb; a randomizer rom asks for more
+    free(cart->ram);
+    cart->ram = ramSize ? (uint8_t *)malloc(ramSize) : NULL;
+    cart->ramSize = ramSize;
+  }
+  if (cart->ram)
+    memset(cart->ram, 0, ramSize);
   memcpy(cart->rom, rom, romSize);
 }
 
@@ -84,7 +89,7 @@ static uint8_t cart_readLorom(Cart* cart, uint8_t bank, uint16_t adr) {
 }
 
 static void cart_writeLorom(Cart* cart, uint8_t bank, uint16_t adr, uint8_t val) {
-  if(((bank >= 0x70 && bank < 0x7e) || bank > 0xf0) && adr < 0x8000 && cart->ramSize > 0) {
+  if(((bank >= 0x70 && bank < 0x7e) || bank >= 0xf0) && adr < 0x8000 && cart->ramSize > 0) {
     // banks 70-7e and f0-ff, adr 0000-7fff
     cart->ram[(((bank & 0xf) << 15) | adr) & (cart->ramSize - 1)] = val;
   }

@@ -19,6 +19,14 @@
 #include "snes_regs.h"
 
 static void snes_catchupApu(Snes* snes);
+
+// Set by the standalone emulator (emu_standalone.c), which runs real ROM code
+// on its own: enables real memory timing, APU syncing on port reads and the
+// counter/version registers. zelda3's compare mode leaves it off.
+bool g_snes_standalone;
+uint16_t g_snes_latched_h, g_snes_latched_v;
+uint16_t g_snes_cur_v;
+int g_snes_cur_hcycles;
 static uint8_t snes_readReg(Snes* snes, uint16_t adr);
 static void snes_writeReg(Snes* snes, uint16_t adr, uint8_t val);
 static uint8_t snes_rread(Snes* snes, uint32_t adr); // wrapped by read, to set open bus
@@ -116,6 +124,10 @@ void snes_printCpuLine(Snes *snes) {
   }
 }
 
+void snes_catchupApuExternal(Snes* snes) {
+  snes_catchupApu(snes);
+}
+
 static void snes_catchupApu(Snes* snes) {
   int catchupCycles = (int) snes->apuCatchupCycles;
   for(int i = 0; i < catchupCycles; i++) {
@@ -144,11 +156,36 @@ void snes_doAutoJoypad(Snes* snes) {
 }
 
 uint8_t snes_readBBus(Snes* snes, uint8_t adr) {
+  if (g_snes_standalone && adr >= 0x37 && adr < 0x40) {
+    static bool h_flip, v_flip;
+    switch (adr) {
+    case 0x37:  // SLHV: latch the h/v counters
+      g_snes_latched_h = (uint16_t)(g_snes_cur_hcycles >> 2);
+      g_snes_latched_v = g_snes_cur_v;
+      h_flip = v_flip = false;
+      return snes->openBus;
+    case 0x3c: {
+      uint8_t r = h_flip ? (g_snes_latched_h >> 8) & 1 : g_snes_latched_h & 0xff;
+      h_flip = !h_flip;
+      return r;
+    }
+    case 0x3d: {
+      uint8_t r = v_flip ? (g_snes_latched_v >> 8) & 1 : g_snes_latched_v & 0xff;
+      v_flip = !v_flip;
+      return r;
+    }
+    case 0x3e: return 0x01;  // STAT77: PPU1 version 1
+    case 0x3f:               // STAT78: PPU2 version 3, NTSC; reading resets the flip-flops
+      h_flip = v_flip = false;
+      return 0x03;
+    }
+  }
   if(adr < 0x40) {
     return ppu_read(snes->ppu, adr);
   }
   if(adr < 0x80) {
-    //apu_cycle(snes->apu);//spc_runOpcode(snes->apu->spc);
+    if (g_snes_standalone)
+      snes_catchupApu(snes);
     return snes->apu->outPorts[adr & 0x3];
   }
   if(adr == 0x80) {
@@ -246,6 +283,9 @@ static uint8_t snes_readReg(Snes* snes, uint16_t adr) {
 static void snes_writeReg(Snes* snes, uint16_t adr, uint8_t val) {
   switch(adr) {
     case 0x4200: {
+      // enabling nmi during vblank with the nmi flag still set fires it right away
+      if (g_snes_standalone && !snes->nmiEnabled && (val & 0x80) && snes->inNmi)
+        snes->cpu->nmiWanted = true;
       snes->autoJoyRead = val & 0x1;
       if(!snes->autoJoyRead) snes->autoJoyTimer = 0;
       snes->hIrqEnabled = val & 0x10;
@@ -395,8 +435,16 @@ void snes_write(Snes* snes, uint32_t adr, uint8_t val) {
 }
 
 static int snes_getAccessTime(Snes* snes, uint32_t adr) {
-  // optimization
-  return 6;
+  if (!g_snes_standalone)
+    return 6;  // optimization (zelda3 compare mode doesn't care about timing)
+  uint8_t bank = adr >> 16;
+  adr &= 0xffff;
+  if ((bank < 0x40 || (bank >= 0x80 && bank < 0xc0)) && adr < 0x8000) {
+    if (adr < 0x2000 || adr >= 0x6000) return 8;  // wram mirror, expansion
+    if (adr < 0x4000 || adr >= 0x4200) return 6;  // b-bus, cpu regs
+    return 12;                                    // old style joypad regs
+  }
+  return (snes->fastMem && bank >= 0x80) ? 6 : 8;  // fastrom only in banks 80+
 }
 
 uint8_t snes_read(Snes* snes, uint32_t adr) {

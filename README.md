@@ -1,8 +1,13 @@
-# zelda3-android
-A port of Zelda3 to Android with a second screen mod for dual screen devices like the AYN Thor.
+# zelda3-android: randomizer edition
+**This fork adds randomizer support.** Besides the regular game, the app can play [A Link to the Past Randomizer](https://alttpr.com) seeds and the Japanese 1.0 ROM ("Zelda no Densetsu: Kamigami no Triforce"). Those run on the app's built-in SNES core, and the dual-screen map and inventory keep working. See [Randomizer seeds](#randomizer-seeds-and-the-japanese-rom) below.
 
+Forked from: https://github.com/samyost1/zelda3-android <br>
 Original Repository: https://github.com/snesrev/zelda3 <br>
 Based on: https://github.com/Waterdish/zelda3-android
+
+---
+
+A port of Zelda3 to Android with a second screen mod for dual screen devices like the AYN Thor.
 
 The dual-screen mod was made with the help of Claude Code and opencode.
 
@@ -16,13 +21,25 @@ This branch also builds the second screen for desktop/handheld Linux (SDL2), so 
 
 # Instructions
 
-1. Install the APK from the releases page. Android 13 users: check the releases tab for the Android 13 version of the app.
+1. Build the APK (see [Building](#building)) and install it. This fork doesn't publish release builds yet. It uses the same app ID as the original app, so uninstall that first, and back up `Android/data/com.dishii.zelda3/files` (saves, states and zelda3.ini) before you do.
 2. Launch the app and tap "Select ROM" when asked, then pick your "Legend of Zelda, The - A Link to the Past (USA)" rom file.
 3. That's it. The app extracts the game assets once and boots straight into the game. Every launch after that goes directly to the game.
 
 The rom is only read to build the assets (zelda3_assets.dat) — it is never copied or kept, and the app ships no game assets of its own.
 
 The game itself is controller only, but the bottom screen has full touch controls (map, inventory, equipping items).
+
+## Randomizer seeds (and the Japanese ROM)
+
+Randomizer seeds from [alttpr.com](https://alttpr.com) are built from the Japanese 1.0 ROM ("Zelda no Densetsu: Kamigami no Triforce") and add a lot of new game code, which the C port can't run. For those, the app has an emulation mode: the seed runs on the built-in SNES core instead, and the bottom screen still follows along, because it reads the game's memory and randomizers keep the original layout.
+
+1. Generate a seed on alttpr.com and download the `.sfc`.
+2. In the app, pick it on the ROM screen (first launch), or use **Settings → CHANGE ROM** on the bottom screen. Randomizer titles ("VT …", "ER …"), the Japanese ROM and other expanded ROMs are detected automatically; the app keeps a copy as `randomizer.sfc` and sets `EmulatorRom = randomizer.sfc` in zelda3.ini.
+3. Optional: if you haven't set up the US ROM before, select it when asked, so the bottom screen can draw its maps and item icons.
+
+To go back to the regular game, use CHANGE ROM and pick the US ROM. Each seed gets its own in-game save file (`saves/rando/<crc>.srm`), and save states live in `saves/rando/` so they never mix with the C port's.
+
+In emulation mode the C port's extras don't apply: no widescreen, no [Features] tweaks, no MSU-1 and no touch equipping. Those rows show N A on the settings screen. On a desktop build, `zelda3 --rom seed.sfc` does the same.
 
 ## Settings
 
@@ -56,7 +73,7 @@ The native code lives in `app/jni/src` and builds two ways; pick the one for you
 - `src/platform/android/` — JNI bridge (`second_screen_jni.c`) + no-op SDL stubs
 - `src/platform/linux/` — the SDL UI (`second_screen_sdl.c`) + its generated tables
 
-**Android:** open the project in Android Studio and build/run, or `./gradlew assembleDebug`. The NDK build (`jni/Android.mk`) compiles `src/*.c` + `src/platform/android/*.c`.
+**Android:** open the project in Android Studio and build/run, or `./gradlew assembleDebug`. The NDK build (`jni/Android.mk`) compiles `src/*.c` + `src/platform/android/*.c`. Use JDK 17: the Gradle and Android Gradle Plugin versions here don't run on newer JDKs. Debug builds compile the native code without optimization, which is too slow for randomizer seeds, so build `assembleRelease` with a signing config to play them.
 
 **Linux (desktop / handheld):**
 ```

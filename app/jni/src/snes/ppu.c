@@ -1332,6 +1332,32 @@ uint8_t ppu_read(Ppu* ppu, uint8_t adr) {
     int result = ppu->m7matrix[0] * (ppu->m7matrix[1] >> 8);
     return (result >> (8 * (adr - 0x34))) & 0xff;
   }
+  case 0x39: {  // VMDATALREAD
+    uint8_t ret = ppu->vramReadBuffer & 0xff;
+    if (!ppu->vramIncrementOnHigh) {
+      ppu->vramReadBuffer = ppu->vram[ppu->vramPointer & 0x7fff];
+      ppu->vramPointer += ppu->vramIncrement;
+    }
+    return ret;
+  }
+  case 0x3a: {  // VMDATAHREAD
+    uint8_t ret = ppu->vramReadBuffer >> 8;
+    if (ppu->vramIncrementOnHigh) {
+      ppu->vramReadBuffer = ppu->vram[ppu->vramPointer & 0x7fff];
+      ppu->vramPointer += ppu->vramIncrement;
+    }
+    return ret;
+  }
+  case 0x3b: {  // CGDATAREAD
+    uint8_t ret;
+    if (!ppu->cgramSecondWrite) {
+      ret = ppu->cgram[ppu->cgramPointer] & 0xff;
+    } else {
+      ret = (ppu->cgram[ppu->cgramPointer++] >> 8) & 0x7f;
+    }
+    ppu->cgramSecondWrite = !ppu->cgramSecondWrite;
+    return ret;
+  }
   }
   return 0xff;
 }
@@ -1343,8 +1369,10 @@ void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val) {
       ppu->forcedBlank = val & 0x80;
       break;
     }
-    case 0x01: {
-      assert(val == 2);
+    case 0x01: {  // OBSEL (zelda3 itself always writes 2)
+      ppu->objSize = val >> 5;
+      ppu->objTileAdr1 = (val & 7) << 13;
+      ppu->objTileAdr2 = ppu->objTileAdr1 + ((((val >> 3) & 3) + 1) << 12);
       break;
     }
     case 0x02: {
@@ -1353,7 +1381,6 @@ void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val) {
       break;
     }
     case 0x03: {
-      assert((val & 0x80) == 0);
       ppu->oamAdr = (ppu->oamAdr & ~0xff00) | ((val & 1) << 8);
       ppu->oamSecondWrite = false;
       break;
@@ -1370,9 +1397,6 @@ void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val) {
     }
     case 0x05: {  // BGMODE
       ppu->mode = val & 0x7;
-      assert(val == 7 || val == 9);
-      assert(ppu->mode == 1 || ppu->mode == 7);
-      assert((val & 0xf0) == 0);
       break;
     }
     case 0x06: {  // MOSAIC
@@ -1433,16 +1457,17 @@ void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val) {
       } else {
         ppu->vramIncrement = 128;
       }
-      assert(((val & 0xc) >> 2) == 0);
       ppu->vramIncrementOnHigh = val & 0x80;
       break;
     }
     case 0x16: {  // VMADDL
       ppu->vramPointer = (ppu->vramPointer & 0xff00) | val;
+      ppu->vramReadBuffer = ppu->vram[ppu->vramPointer & 0x7fff];
       break;
     }
     case 0x17: {  // VMADDH
       ppu->vramPointer = (ppu->vramPointer & 0x00ff) | (val << 8);
+      ppu->vramReadBuffer = ppu->vram[ppu->vramPointer & 0x7fff];
       break;
     }
     case 0x18: {  // VMDATAL
@@ -1458,7 +1483,6 @@ void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val) {
       break;
     }
     case 0x1a: {  // M7SEL
-      assert(val == 0x80);
       ppu->m7largeField = val & 0x80;
       ppu->m7charFill = val & 0x40;
       ppu->m7yFlip = val & 0x2;
@@ -1515,10 +1539,8 @@ void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val) {
       ppu->window2right = val;
       break;
     case 0x2a:  // WBGLOG
-      assert(val == 0);
       break;
     case 0x2b:  // WOBJLOG
-      assert(val == 0);
       break;
     case 0x2c:  // TM
       ppu->screenEnabled[0] = val;
@@ -1532,8 +1554,7 @@ void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val) {
     case 0x2f:  // TSW
       ppu->screenWindowed[1] = val;
       break;
-    case 0x30: {  // CGWSEL
-      assert((val & 1) == 0);  // directColor always zero
+    case 0x30: {  // CGWSEL  // directColor always zero
       ppu->addSubscreen = val & 0x2;
       ppu->preventMathMode = (val & 0x30) >> 4;
       ppu->clipMode = (val & 0xc0) >> 6;
@@ -1552,7 +1573,6 @@ void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val) {
       break;
     }
     case 0x33: {
-      assert(val == 0);
       ppu->m7extBg_always_zero = val & 0x40;
       break;
     }

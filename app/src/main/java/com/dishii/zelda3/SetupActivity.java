@@ -39,6 +39,15 @@ public class SetupActivity extends Activity {
     private static final String BUNDLED_BPS = "zelda3_assets.bps";
     private static final int REQUEST_PICK_ROM = 1001;
 
+    // Randomizer seeds (and other ROMs the C port can't run) are kept here and
+    // run on the bundled SNES core; zelda3.ini's EmulatorRom points at it.
+    private static final String EMULATOR_ROM = "randomizer.sfc";
+
+    // Set when the settings screen's CHANGE ROM row opens this activity: show
+    // the picker even though the game is already set up, and restart the app
+    // afterwards so the native side boots the new ROM.
+    static final String EXTRA_CHANGE_ROM = "changeRom";
+
     // A standard headered (.smc) dump is the unheadered ROM plus a 512-byte
     // copier header; strip it so the patch's CRC check lines up.
     private static final int ROM_SIZE = 1048576;
@@ -47,13 +56,18 @@ public class SetupActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
 
     private TextView statusView;
-    private Button selectButton;
+    private Button selectButton, playButton;
     private ProgressBar spinner;
     private boolean working;
+    private boolean changeRom;
 
     // Text/font data pulled from a translated ROM the user picked, waiting for
     // the US ROM so the assets can be built with the translation on top.
     private TranslationExtractor.Language pendingTranslation;
+
+    // A randomizer ROM was just set up without zelda3_assets.dat; a US ROM
+    // picked now only adds the second screen's map art and keeps the randomizer.
+    private boolean addingMapArt;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -61,7 +75,8 @@ public class SetupActivity extends Activity {
         CrashLog.install(this);
 
         try {
-            if (assetsReady()) {
+            changeRom = getIntent().getBooleanExtra(EXTRA_CHANGE_ROM, false);
+            if (!changeRom && (assetsReady() || emulatorRomReady())) {
                 launchGame();
                 return;
             }
@@ -107,6 +122,45 @@ public class SetupActivity extends Activity {
         return dat.isFile() && dat.length() > 0;
     }
 
+    /** A randomizer/emulated ROM is configured in zelda3.ini and present. */
+    private boolean emulatorRomReady() {
+        File dir = getExternalFilesDir(null);
+        if (dir == null) {
+            return false;
+        }
+        String rom = readIniString(new File(dir, "zelda3.ini"), "[General]", "EmulatorRom");
+        if (rom == null || rom.isEmpty()) {
+            return false;
+        }
+        File f = new File(dir, rom);
+        return f.isFile() && f.length() > 0;
+    }
+
+    /**
+     * Whether {@code rom} should run on the SNES core rather than go through
+     * the US-ROM asset patch: randomizer seeds (built from the Japanese 1.0
+     * ROM, "VT"/"ER"/... titles), the Japanese ROM itself and other expanded
+     * hacks. Translation hacks of the US ROM keep their own path.
+     */
+    static boolean isEmulatorRom(byte[] rom) {
+        if (rom.length < 0x10000) {
+            return false;
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 21; i++) {
+            int ch = rom[0x7FC0 + i] & 0xff;
+            sb.append(ch >= 0x20 && ch < 0x7f ? (char) ch : '.');
+        }
+        String title = sb.toString();
+        if (title.startsWith("VT ") || title.startsWith("ER") || title.startsWith("DR")
+                || title.startsWith("AP") || title.startsWith("BM")
+                || title.startsWith("ZELDANODENSETSU")) {
+            return true;
+        }
+        // Expanded ROMs aren't translation hacks the C port could use.
+        return rom.length > ROM_SIZE;
+    }
+
     private void launchGame() {
         Intent intent = new Intent(this, MainActivity.class);
         int display = swapDisplayId();
@@ -146,6 +200,25 @@ public class SetupActivity extends Activity {
             }
         }
         return -1;
+    }
+
+    /** Minimal `key = value` string lookup inside one [section]; null if absent. */
+    private static String readIniString(File ini, String section, String key) {
+        try (java.io.BufferedReader in = new java.io.BufferedReader(new java.io.FileReader(ini))) {
+            String line, cur = "";
+            while ((line = in.readLine()) != null) {
+                String t = line.trim();
+                if (t.startsWith("[")) {
+                    cur = t;
+                } else if (cur.equalsIgnoreCase(section)
+                        && t.toLowerCase().startsWith(key.toLowerCase())
+                        && t.substring(key.length()).trim().startsWith("=")) {
+                    return t.substring(t.indexOf('=') + 1).trim();
+                }
+            }
+        } catch (IOException ignored) {
+        }
+        return null;
     }
 
     /** Minimal `key = value` lookup inside one [section] of an ini file. */
@@ -189,10 +262,13 @@ public class SetupActivity extends Activity {
         TextView blurb = new TextView(this);
         blurb.setText("This game needs assets from your own copy of "
                 + "“The Legend of Zelda: A Link to the Past”.\n\n"
-                + "Select your ROM file below. It's read once to build the game "
+                + "Select your US ROM file below. It's read once to build the game "
                 + "assets — the ROM itself is never copied or kept.\n\n"
                 + "Playing a fan translation? Select the translated ROM first; "
-                + "you'll be asked for the original US ROM afterwards.");
+                + "you'll be asked for the original US ROM afterwards.\n\n"
+                + "Playing a Randomizer seed (or the Japanese ROM)? Select that "
+                + "ROM instead. It runs on the built-in SNES emulator, so the app "
+                + "keeps a copy of it to play from.");
         blurb.setTextColor(Color.parseColor("#C8C8D0"));
         blurb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         blurb.setGravity(Gravity.CENTER);
@@ -217,6 +293,25 @@ public class SetupActivity extends Activity {
             }
         });
         root.addView(selectButton);
+
+        // Shown once a randomizer ROM is set up without the US-ROM assets, to
+        // start playing without adding the (optional) map art.
+        playButton = new Button(this);
+        playButton.setText("Play");
+        playButton.setAllCaps(false);
+        playButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        LinearLayout.LayoutParams playLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        playLp.topMargin = dp(12);
+        playButton.setLayoutParams(playLp);
+        playButton.setVisibility(View.GONE);
+        playButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                finishSetup();
+            }
+        });
+        root.addView(playButton);
 
         spinner = new ProgressBar(this);
         spinner.setVisibility(View.GONE);
@@ -298,12 +393,16 @@ public class SetupActivity extends Activity {
                         working = false;
                         spinner.setVisibility(View.GONE);
                         selectButton.setEnabled(true);
+                        playButton.setVisibility(View.GONE);
                         if (resultError != null) {
                             setStatus(resultError);
                         } else if (resultPrompt != null) {
                             setPrompt(resultPrompt);
+                            if (addingMapArt) {
+                                playButton.setVisibility(View.VISIBLE);
+                            }
                         } else {
-                            launchGame();
+                            finishSetup();
                         }
                     }
                 });
@@ -330,6 +429,20 @@ public class SetupActivity extends Activity {
 
         byte[] bps = readAsset(BUNDLED_BPS);
         if (!BpsPatcher.matchesSource(rom, bps)) {
+            if (pendingTranslation == null && isEmulatorRom(rom)) {
+                // A randomizer seed: keep the whole ROM, the SNES core runs it.
+                writeFileAtomic(dir, EMULATOR_ROM, rom);
+                setIniGeneral(dir, "EmulatorRom", EMULATOR_ROM);
+                Log.i(TAG, "Set up " + EMULATOR_ROM + " for emulation (" + rom.length + " bytes)");
+                if (assetsReady()) {
+                    addingMapArt = false;
+                    return null;
+                }
+                addingMapArt = true;
+                return "Randomizer ROM is ready.\n\n"
+                        + "Optional: also select your original US ROM so the bottom "
+                        + "screen can draw its maps and item icons. Or tap Play.";
+            }
             pendingTranslation = TranslationExtractor.extract(rom);
             return "Found " + pendingTranslation.displayName + ".\n\n"
                     + "Now select your original (unpatched) US ROM so the rest "
@@ -340,13 +453,45 @@ public class SetupActivity extends Activity {
             dat = TranslationExtractor.addLanguage(dat, pendingTranslation);
         }
 
-        // Write to a temp file first so a crash mid-write can't leave a
-        // truncated assets file that would look "ready" next launch.
-        File out = new File(dir, ASSETS_DAT);
-        File tmp = new File(dir, ASSETS_DAT + ".tmp");
+        writeFileAtomic(dir, ASSETS_DAT, dat);
+        Log.i(TAG, "Wrote " + ASSETS_DAT + " (" + dat.length + " bytes)");
+
+        if (addingMapArt) {
+            // The US ROM was only wanted for the second screen's art; the
+            // randomizer stays the game that runs.
+            addingMapArt = false;
+        } else if (readIniString(new File(dir, "zelda3.ini"), "[General]", "EmulatorRom") != null) {
+            // Picking the US ROM (or a translation) switches back from a
+            // randomizer to the regular C port.
+            try {
+                setIniGeneral(dir, "EmulatorRom", "");
+            } catch (IOException e) {
+                Log.e(TAG, "couldn't clear EmulatorRom in zelda3.ini", e);
+            }
+        }
+
+        if (pendingTranslation != null) {
+            // The assets are already on disk at this point, so a failure to
+            // write the ini must not fail the whole setup - the game still
+            // runs, just in English until Language is set by hand.
+            try {
+                setIniGeneral(dir, "Language", pendingTranslation.code);
+            } catch (IOException e) {
+                Log.e(TAG, "extracted the translation but couldn't set Language in zelda3.ini", e);
+            }
+            pendingTranslation = null;
+        }
+        return null;
+    }
+
+    /** Write {@code data} to dir/name via a temp file, so a crash mid-write
+     *  can't leave a truncated file that would look "ready" next launch. */
+    private static void writeFileAtomic(File dir, String name, byte[] data) throws IOException {
+        File out = new File(dir, name);
+        File tmp = new File(dir, name + ".tmp");
         FileOutputStream fos = new FileOutputStream(tmp);
         try {
-            fos.write(dat);
+            fos.write(data);
             fos.getFD().sync();
         } finally {
             fos.close();
@@ -356,31 +501,32 @@ public class SetupActivity extends Activity {
             out.delete();
             if (!tmp.renameTo(out)) {
                 tmp.delete();
-                throw new IOException("couldn't save the assets file");
+                throw new IOException("couldn't save " + name);
             }
         }
-        Log.i(TAG, "Wrote " + out + " (" + dat.length + " bytes)");
+    }
 
-        if (pendingTranslation != null) {
-            // The assets are already on disk at this point, so a failure to
-            // write the ini must not fail the whole setup - the game still
-            // runs, just in English until Language is set by hand.
-            try {
-                setIniLanguage(dir, pendingTranslation.code);
-            } catch (IOException e) {
-                Log.e(TAG, "extracted the translation but couldn't set Language in zelda3.ini", e);
-            }
-            pendingTranslation = null;
+    /** Start the game, or after CHANGE ROM restart the app so it boots the new ROM. */
+    private void finishSetup() {
+        if (!changeRom) {
+            launchGame();
+            return;
         }
-        return null;
+        // The native game (SDL) is still running in this process with the old
+        // ROM and can't be re-initialized, so start over in a fresh process.
+        Intent restart = Intent.makeRestartActivityTask(
+                new android.content.ComponentName(this, SetupActivity.class));
+        startActivity(restart);
+        Runtime.getRuntime().exit(0);
     }
 
     /**
-     * Point the game's `Language =` ini setting at the language that was just
-     * added to the assets file. The ini normally gets created on first game
-     * launch (see MainActivity), so seed it from the bundled default here.
+     * Set `key = value` in the [General] section of zelda3.ini (e.g. the
+     * `Language =` of a just-added translation, or `EmulatorRom =`). The ini
+     * normally gets created on first game launch (see MainActivity), so seed
+     * it from the bundled default here.
      */
-    private void setIniLanguage(File dir, String code) throws IOException {
+    private void setIniGeneral(File dir, String key, String value) throws IOException {
         File ini = new File(dir, "zelda3.ini");
         String text;
         if (ini.isFile()) {
@@ -396,13 +542,14 @@ public class SetupActivity extends Activity {
             text = new String(readAsset("zelda3.ini"), "UTF-8");
         }
 
-        String line = "Language = " + code;
+        String line = key + " = " + value;
+        String lkey = key.toLowerCase();
         String[] lines = text.split("\n", -1);
         boolean hasKey = false;
         for (String l : lines) {
             String t = l.trim();
-            if (t.toLowerCase().startsWith("language")
-                    && t.substring("language".length()).trim().startsWith("=")) {
+            if (t.toLowerCase().startsWith(lkey)
+                    && t.substring(lkey.length()).trim().startsWith("=")) {
                 hasKey = true;
             }
         }
@@ -410,12 +557,12 @@ public class SetupActivity extends Activity {
         boolean done = false;
         for (String l : lines) {
             String t = l.trim();
-            if (!done && hasKey && t.toLowerCase().startsWith("language")
-                    && t.substring("language".length()).trim().startsWith("=")) {
+            if (!done && hasKey && t.toLowerCase().startsWith(lkey)
+                    && t.substring(lkey.length()).trim().startsWith("=")) {
                 l = line;
                 done = true;
             } else if (!done && !hasKey && t.equalsIgnoreCase("[General]")) {
-                // No Language key yet: put one right below the section header.
+                // No such key yet: put one right below the section header.
                 l = l + "\n" + line;
                 done = true;
             }
@@ -434,11 +581,13 @@ public class SetupActivity extends Activity {
         Log.i(TAG, "Set " + line + " in " + ini);
     }
 
-    // Drop a 512-byte SNES copier header if the file carries one.
+    // Drop a 512-byte SNES copier header if the file carries one (any size:
+    // randomizer seeds are 2MB or more).
     private byte[] stripCopierHeader(byte[] rom) {
-        if (rom.length == ROM_SIZE + COPIER_HEADER && (rom.length % 1024) == COPIER_HEADER) {
-            byte[] trimmed = new byte[ROM_SIZE];
-            System.arraycopy(rom, COPIER_HEADER, trimmed, 0, ROM_SIZE);
+        if (rom.length > COPIER_HEADER && (rom.length % 1024) == COPIER_HEADER) {
+            int n = rom.length - COPIER_HEADER;
+            byte[] trimmed = new byte[n];
+            System.arraycopy(rom, COPIER_HEADER, trimmed, 0, n);
             return trimmed;
         }
         return rom;

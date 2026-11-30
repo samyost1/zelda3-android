@@ -75,6 +75,7 @@ typedef struct Config {
   const char *shader;
   const char *msu_path;
   const char *language;
+  const char *emulator_rom;  // run this ROM on the SNES core instead of the C port
 } Config;
 
 enum {

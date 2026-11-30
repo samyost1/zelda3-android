@@ -28,6 +28,7 @@
 #include "util.h"
 #include "audio.h"
 #include "android_logging.h"
+#include "emu_standalone.h"
 
 static bool g_run_without_emu = 0;
 
@@ -48,8 +49,10 @@ static void HandleGamepadInput(int button, bool pressed);
 static void HandleGamepadAxisInput(int gamepad_id, int axis, int value);
 static void OpenOneGamepad(int i);
 static void HandleVolumeAdjustment(int volume_adjustment);
-static void LoadAssets();
+static bool LoadAssets(bool optional);
 static void SwitchDirectory();
+static void EmuFrontend_Start(const char *rom_path);
+static void EmuFrontend_FlushSram(bool force);
 
 enum {
   kDefaultFullscreen = 0,
@@ -152,8 +155,15 @@ static SDL_HitTestResult HitTestCallback(SDL_Window *win, const SDL_Point *pt, v
   return SDL_HITTEST_NORMAL;
 }
 
+static void DrawGameFrame(uint8 *pixel_buffer, int pitch) {
+  if (g_emu_standalone)
+    EmuStandalone_CopyFrame(pixel_buffer, pitch);
+  else
+    ZeldaDrawPpuFrame(pixel_buffer, pitch, g_ppu_render_flags);
+}
+
 static void DrawPpuFrameWithPerf() {
-  int render_scale = PpuGetCurrentRenderScale(g_zenv.ppu, g_ppu_render_flags);
+  int render_scale = g_emu_standalone ? 1 : PpuGetCurrentRenderScale(g_zenv.ppu, g_ppu_render_flags);
   uint8 *pixel_buffer = 0;
   int pitch = 0;
 
@@ -164,7 +174,7 @@ static void DrawPpuFrameWithPerf() {
     static float history[64], average;
     static int history_pos;
     uint64 before = SDL_GetPerformanceCounter();
-    ZeldaDrawPpuFrame(pixel_buffer, pitch, g_ppu_render_flags);
+    DrawGameFrame(pixel_buffer, pitch);
     uint64 after = SDL_GetPerformanceCounter();
     float v = (double)SDL_GetPerformanceFrequency() / (after - before);
     average += v - history[history_pos];
@@ -172,7 +182,7 @@ static void DrawPpuFrameWithPerf() {
     history_pos = (history_pos + 1) & 63;
     g_curr_fps = average * (1.0f / 64);
   } else {
-    ZeldaDrawPpuFrame(pixel_buffer, pitch, g_ppu_render_flags);
+    DrawGameFrame(pixel_buffer, pitch);
   }
   if (g_display_perf)
     RenderNumber(pixel_buffer + pitch * render_scale, pitch, g_curr_fps, render_scale == 4);
@@ -192,7 +202,10 @@ static void SDLCALL AudioCallback(void *userdata, Uint8 *stream, int len) {
   if (SDL_LockMutex(g_audio_mutex)) Die("Mutex lock failed!");
   while (len != 0) {
     if (g_audiobuffer_end - g_audiobuffer_cur == 0) {
-      ZeldaRenderAudio((int16*)g_audiobuffer, g_frames_per_block, g_audio_channels);
+      if (g_emu_standalone)
+        EmuStandalone_RenderAudio((int16*)g_audiobuffer, g_frames_per_block, g_audio_channels);
+      else
+        ZeldaRenderAudio((int16*)g_audiobuffer, g_frames_per_block, g_audio_channels);
       g_audiobuffer_cur = g_audiobuffer;
       g_audiobuffer_end = g_audiobuffer + g_frames_per_block * g_audio_channels * sizeof(int16);
     }
@@ -208,7 +221,8 @@ static void SDLCALL AudioCallback(void *userdata, Uint8 *stream, int len) {
     len -= n;
   }
 
-  ZeldaDiscardUnusedAudioFrames();
+  if (!g_emu_standalone)
+    ZeldaDiscardUnusedAudioFrames();
   SDL_UnlockMutex(g_audio_mutex);
 }
 
@@ -389,6 +403,8 @@ int ZeldaGetSnesHeight(void) {
 
 // Toggle the extended aspect ratio while running (game thread).
 void ZeldaSetWidescreen(bool enable) {
+  if (g_emu_standalone)
+    return;  // a real ROM only draws 256 pixels wide
   int extra = enable ? (g_snes_height * 16 / 9 - 256) / 2 : 0;
   g_config.extended_aspect_ratio = extra;
   g_zenv.ppu->extraLeftRight = UintMin(extra, kPpuExtraLeftRight);
@@ -426,13 +442,29 @@ int main(int argc, char** argv) {
   }
 
   ParseConfigFile(config_file);
-  LoadAssets();
-  LoadLinkGraphics();
+  // "--rom file.sfc" on the command line also selects emulation mode.
+  if (argc >= 2 && strcmp(argv[0], "--rom") == 0) {
+    g_config.emulator_rom = argv[1];
+    argc -= 2, argv += 2;
+  }
+  bool emulate_rom = g_config.emulator_rom != NULL;
+  // Running a real ROM doesn't need zelda3_assets.dat; the second screen only
+  // uses it (when present) to draw its maps and icons.
+  bool have_assets = LoadAssets(emulate_rom);
+  if (!emulate_rom)
+    LoadLinkGraphics();
 
   ZeldaInitialize();
+  if (emulate_rom) {
+    EmuFrontend_Start(g_config.emulator_rom);
+    g_config.extended_aspect_ratio = 0;
+    g_config.extend_y = false;
+    g_config.features0 = 0;
+  }
   g_zenv.ppu->extraLeftRight = UintMin(g_config.extended_aspect_ratio, kPpuExtraLeftRight);
   g_snes_width = (g_config.extended_aspect_ratio * 2 + 256);
   g_snes_height = (g_config.extend_y ? 240 : 224);
+  (void)have_assets;
 
 
   // Delay actually setting those features in ram until any snapshots finish playing.
@@ -442,8 +474,10 @@ int main(int argc, char** argv) {
                        g_config.enhanced_mode7 * kPpuRenderFlags_4x4Mode7 |
                        g_config.extend_y * kPpuRenderFlags_Height240 |
                        g_config.no_sprite_limits * kPpuRenderFlags_NoSpriteLimits;
-  ZeldaEnableMsu(g_config.enable_msu);
-  ZeldaSetLanguage(g_config.language);
+  if (!emulate_rom) {
+    ZeldaEnableMsu(g_config.enable_msu);
+    ZeldaSetLanguage(g_config.language);
+  }
 
   if (g_config.fullscreen == 1)
     g_win_flags ^= SDL_WINDOW_FULLSCREEN_DESKTOP;
@@ -517,7 +551,7 @@ int main(int argc, char** argv) {
     g_audiobuffer = malloc(g_frames_per_block * have.channels * sizeof(int16));
   }
 
-  if (argc >= 1 && !g_run_without_emu)
+  if (argc >= 1 && !g_run_without_emu && !emulate_rom)
     LoadRom(argv[0]);
 
 #if defined(_WIN32)
@@ -526,7 +560,8 @@ int main(int argc, char** argv) {
   mkdir("saves", 0755);
 #endif
 
-  ZeldaReadSram();
+  if (!emulate_rom)
+    ZeldaReadSram();
 
   for (int i = 0; i < SDL_NumJoysticks(); i++)
     OpenOneGamepad(i);
@@ -604,8 +639,14 @@ int main(int argc, char** argv) {
     SecondScreen_RunFrameHook();
 
     SDL_LockMutex(g_audio_mutex);
-    bool is_replay = ZeldaRunFrame(inputs);
+    bool is_replay = false;
+    if (g_emu_standalone)
+      EmuStandalone_RunFrame(inputs);
+    else
+      is_replay = ZeldaRunFrame(inputs);
     SDL_UnlockMutex(g_audio_mutex);
+    if (g_emu_standalone)
+      EmuFrontend_FlushSram(false);
 
     frameCtr++;
 
@@ -644,6 +685,8 @@ int main(int argc, char** argv) {
   }
   if (g_config.autosave)
     HandleCommand(kKeys_Save + 0, true);
+  if (g_emu_standalone)
+    EmuFrontend_FlushSram(true);
 
   // clean sdl
   if (g_config.enable_audio) {
@@ -760,8 +803,8 @@ static void HandleCommand_Locked(uint32 j, bool pressed) {
     case kKeys_CheatEquipment: PatchCommand('W'); break;
     case kKeys_CheatKeys: PatchCommand('o'); break;
     case kKeys_CheatWalkThroughWalls: PatchCommand('E'); break;
-    case kKeys_ClearKeyLog: PatchCommand('k'); break;
-    case kKeys_StopReplay: PatchCommand('l'); break;
+    case kKeys_ClearKeyLog: if (!g_emu_standalone) PatchCommand('k'); break;
+    case kKeys_StopReplay: if (!g_emu_standalone) PatchCommand('l'); break;
     case kKeys_Fullscreen:
       g_win_flags ^= SDL_WINDOW_FULLSCREEN_DESKTOP;
       SDL_SetWindowFullscreen(g_window, g_win_flags & SDL_WINDOW_FULLSCREEN_DESKTOP);
@@ -769,7 +812,10 @@ static void HandleCommand_Locked(uint32 j, bool pressed) {
       SDL_ShowCursor(g_cursor);
       break;
     case kKeys_Reset:
-      ZeldaReset(true);
+      if (g_emu_standalone)
+        EmuStandalone_Reset();
+      else
+        ZeldaReset(true);
       break;
     case kKeys_Pause: g_paused = !g_paused; break;
     case kKeys_PauseDimmed:
@@ -789,7 +835,10 @@ static void HandleCommand_Locked(uint32 j, bool pressed) {
     case kKeys_WindowBigger: ChangeWindowScale(1); break;
     case kKeys_WindowSmaller: ChangeWindowScale(-1); break;
     case kKeys_DisplayPerf: g_display_perf ^= 1; break;
-    case kKeys_ToggleRenderer: g_ppu_render_flags ^= kPpuRenderFlags_NewRenderer; break;
+    case kKeys_ToggleRenderer:
+      if (!g_emu_standalone)
+        g_ppu_render_flags ^= kPpuRenderFlags_NewRenderer;
+      break;
     case kKeys_VolumeUp:
     case kKeys_VolumeDown: HandleVolumeAdjustment(j == kKeys_VolumeUp ? 1 : -1); break;
     default: assert(0);
@@ -979,9 +1028,11 @@ void ZeldaApplyDimFlashesPalette(bool enable) {
   kPalette_DungBgMain[0x486] = enable ? 0x57 : orig[2];
 }
 
-static void LoadAssets() {
+static bool LoadAssets(bool optional) {
   size_t length = 0;
   uint8 *data = ReadWholeFile("zelda3_assets.dat", &length);
+  if (!data && optional)
+    return false;
   if (!data) {
     size_t bps_length, bps_src_length;
     uint8 *bps, *bps_src;
@@ -1015,7 +1066,9 @@ static void LoadAssets() {
     offset += size;
   }
 
-  ZeldaApplyDimFlashesPalette((g_config.features0 & kFeatures0_DimFlashes) != 0);
+  if (!optional)
+    ZeldaApplyDimFlashesPalette((g_config.features0 & kFeatures0_DimFlashes) != 0);
+  return true;
 }
 
 // Go some steps up and find zelda3.ini
@@ -1046,4 +1099,123 @@ static void SwitchDirectory() {
 
 MemBlk FindInAssetArray(int asset, int idx) {
   return FindIndexInMemblk((MemBlk) { g_asset_ptrs[asset], g_asset_sizes[asset] }, idx);
+}
+
+// ---- standalone emulation frontend (see emu_standalone.h) ----
+// File handling for emulation mode: the ROM, its battery RAM and save states.
+// Everything lives under saves/rando/ so it never mixes with zelda3's own
+// saves, and both battery RAM and states are keyed to the ROM's CRC so one
+// randomizer seed can't pick up another seed's data.
+
+static uint32 g_emu_rom_crc;
+
+static uint32 Crc32(const uint8 *p, size_t n) {
+  uint32 c = ~0u;
+  for (size_t i = 0; i < n; i++) {
+    c ^= p[i];
+    for (int k = 0; k < 8; k++)
+      c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1)));
+  }
+  return ~c;
+}
+
+static void EmuFrontend_MakeDirs(void) {
+#if defined(__ANDROID__)
+  const char *ext = SDL_AndroidGetExternalStoragePath();
+  if (ext) {
+    char buf[512];
+    snprintf(buf, sizeof(buf), "%s/saves", ext);
+    mkdir(buf, 0755);
+    snprintf(buf, sizeof(buf), "%s/saves/rando", ext);
+    mkdir(buf, 0755);
+  }
+#elif defined(_WIN32)
+  _mkdir("saves");
+  _mkdir("saves/rando");
+#else
+  mkdir("saves", 0755);
+  mkdir("saves/rando", 0755);
+#endif
+}
+
+static void EmuFrontend_Start(const char *rom_path) {
+  size_t length = 0;
+  uint8 *file = ReadWholeFile(rom_path, &length);
+  if (!file)
+    Die("Unable to read the ROM file set in EmulatorRom (zelda3.ini)");
+  uint8 *data = file;
+  if ((length & 0x3ff) == 0x200)  // 512-byte copier header
+    data += 0x200, length -= 0x200;
+  g_emu_rom_crc = Crc32(data, length);
+  if (!EmuStandalone_Init(g_ram, data, length))
+    Die("The ROM set in EmulatorRom isn't a supported SNES ROM");
+  free(file);
+  EmuFrontend_MakeDirs();
+
+  char path[64];
+  snprintf(path, sizeof(path), "saves/rando/%08x.srm", g_emu_rom_crc);
+  SDL_RWops *f = SDL_RWFromFileInExternal(path, "rb");
+  if (f) {
+    size_t n;
+    uint8 *sram = EmuStandalone_GetSram(&n);
+    if (SDL_RWread(f, sram, 1, n) != n)
+      fprintf(stderr, "Short read on %s\n", path);
+    SDL_RWclose(f);
+  }
+  EmuStandalone_SramDirty(0);  // sync the change tracker with what was loaded
+  printf("Emulating %s (crc %08x)\n", rom_path, g_emu_rom_crc);
+}
+
+// Battery RAM is written out about once a second after it changes, since
+// Android may kill the app without a clean exit.
+static void EmuFrontend_FlushSram(bool force) {
+  if (!EmuStandalone_SramDirty(force ? 0 : 60) && !force)
+    return;
+  size_t n;
+  uint8 *sram = EmuStandalone_GetSram(&n);
+  if (n == 0)
+    return;
+  char path[64];
+  snprintf(path, sizeof(path), "saves/rando/%08x.srm", g_emu_rom_crc);
+  SDL_RWops *f = SDL_RWFromFileInExternal(path, "wb");
+  if (f) {
+    SDL_RWwrite(f, sram, 1, n);
+    SDL_RWclose(f);
+  }
+}
+
+// Called by SaveLoadSlot (zelda_rtl.c) in emulation mode.
+void EmuFrontend_SaveLoadSlot(int cmd, int which) {
+  if ((which & 256) || (cmd != kSaveLoad_Save && cmd != kSaveLoad_Load))
+    return;  // no reference saves or replays for a real ROM
+  char name[64];
+  snprintf(name, sizeof(name), "saves/rando/save%d.sav", which);
+  if (cmd == kSaveLoad_Save) {
+    size_t n = EmuStandalone_StateSize();
+    uint8 *buf = (uint8 *)malloc(n + 8);
+    memcpy(buf, "ZRS1", 4);
+    memcpy(buf + 4, &g_emu_rom_crc, 4);
+    EmuStandalone_SaveState(buf + 8);
+    SDL_RWops *f = SDL_RWFromFileInExternal(name, "wb");
+    if (f) {
+      SDL_RWwrite(f, buf, 1, n + 8);
+      SDL_RWclose(f);
+    }
+    free(buf);
+  } else {
+    SDL_RWops *f = SDL_RWFromFileInExternal(name, "rb");
+    if (!f)
+      return;
+    Sint64 n = SDL_RWsize(f);
+    uint8 *buf = n > 8 ? (uint8 *)malloc((size_t)n) : NULL;
+    bool ok = buf && SDL_RWread(f, buf, 1, (size_t)n) == (size_t)n;
+    SDL_RWclose(f);
+    if (ok && memcmp(buf, "ZRS1", 4) == 0 && memcmp(buf + 4, &g_emu_rom_crc, 4) == 0) {
+      if (!EmuStandalone_LoadState(buf + 8, (size_t)n - 8))
+        fprintf(stderr, "%s: incompatible save state\n", name);
+    } else {
+      fprintf(stderr, "%s: not a save state for this ROM\n", name);
+    }
+    free(buf);
+  }
 }

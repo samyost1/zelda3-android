@@ -62,6 +62,10 @@ public class GameState {
     /** Size of the frame grab takeStateThumbnail returns (matches second_screen.c). */
     public static final int THUMB_W = 128, THUMB_H = 112;
 
+    /** True when a real ROM (e.g. a Randomizer seed) runs on the SNES core instead
+     *  of the C port; its save states then live in saves/rando/. */
+    public static native boolean isEmulatorMode();
+
     /** Fills out (12 ints) with the button bound to each joypad command, -1 = unbound.
      *  Command order: Up, Down, Left, Right, Select, Start, A, B, X, Y, L, R. */
     public static native void getGamepadControls(int[] out);

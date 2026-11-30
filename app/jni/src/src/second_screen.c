@@ -15,6 +15,7 @@
 #include "zelda_rtl.h"
 #include "snes/ppu.h"
 #include "second_screen_tables.h"
+#include "emu_standalone.h"
 
 // Save-state thumbnail size, in the 8:7 shape of the 256x224 SNES picture.
 // The JNI/Java sides hardcode the same numbers (as the other render_* do).
@@ -47,7 +48,8 @@ void SS_ReadSram(uint8 *out, int n) {
 static int SS_ItemToSlot(uint8 item) {
   if (item >= 21) return 16;  // Bottle1..4 -> the bottle cell
   if (item == 0 || item > 20) return 0;
-  if (hud_inventory_order[0] != 0) {
+  // hud_inventory_order lives in RAM zelda3 added; a real ROM uses it for other things
+  if (!g_emu_standalone && hud_inventory_order[0] != 0) {
     for (int i = 0; i < 20; i++)
       if (hud_inventory_order[i] == item) return i + 1;
   }
@@ -61,7 +63,7 @@ int SS_GetEquippedSlot(void) { return SS_ItemToSlot(hud_cur_item); }
 // when the ItemSwitchLR feature is on) as a grid slot; 0 when nothing is
 // assigned or the feature is disabled.
 int SS_GetEquippedSlotX(void) {
-  if (!(enhanced_features0 & kFeatures0_SwitchLR)) return 0;
+  if (g_emu_standalone || !(enhanced_features0 & kFeatures0_SwitchLR)) return 0;
   return SS_ItemToSlot(hud_cur_item_x);
 }
 
@@ -584,6 +586,42 @@ void SecondScreen_RunFrameHook(void) {
     g_ss_outdoor_pos[1] = link_y_coord;
     g_ss_outdoor_pos[2] = overworld_screen_index;
     g_ss_has_outdoor = true;
+  }
+  if (g_emu_standalone) {
+    // Running a real ROM: the zelda3-only options (widescreen, HUD, feature
+    // bits, touch equip) would poke the C port's state into the ROM's RAM,
+    // so they're dropped. Save states and the CRT filter still work.
+    g_pending_widescreen = g_pending_hide_hud = -1;
+    g_pending_features_on = g_pending_features_off = 0;
+    g_pending_equip_slot = g_pending_assign_x_slot = 0;
+    g_ss_hud_refresh = false;
+    int crt = g_pending_crt_filter;
+    if (crt >= 0) {
+      g_pending_crt_filter = -1;
+      g_config.crt_filter = crt != 0;
+    }
+    if (g_pending_controls_set) {
+      g_pending_controls_set = 0;
+      GamepadMap_SetControls(g_pending_controls);
+    }
+    int cmd = g_pending_state_cmd;
+    if (cmd >= 0) {
+      int which = g_pending_state_slot;
+      g_pending_state_cmd = -1;
+      ZeldaApuLock();
+      SaveLoadSlot(cmd, which);
+      ZeldaApuUnlock();
+      if (cmd == kSaveLoad_Save)
+        g_ss_thumb_state = 1;
+    }
+    int sl = g_pending_saveload;
+    if (sl) {
+      g_pending_saveload = 0;
+      ZeldaApuLock();
+      SaveLoadSlot(sl == 1 ? kSaveLoad_Save : kSaveLoad_Load, 1);
+      ZeldaApuUnlock();
+    }
+    return;
   }
   int ws = g_pending_widescreen;
   if (ws >= 0) {

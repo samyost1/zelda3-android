@@ -144,7 +144,9 @@ public class MinimapView extends View {
     // touch regions (recomputed during draw)
     private final RectF tabItemsR = new RectF(), tabGearR = new RectF(), tabMapR = new RectF();
     private final RectF tabSettingsR = new RectF(), remapBackR = new RectF();
-    private final RectF[] settingsRowR = new RectF[12 + FEAT_MASKS.length];
+    // rows 0-11 fixed, 12 = CHANGE ROM, then the feature toggles
+    private static final int ROW_CHANGE_ROM = 12, ROW_FEAT0 = 13;
+    private final RectF[] settingsRowR = new RectF[ROW_FEAT0 + FEAT_MASKS.length];
     private final RectF[] remapRowR = new RectF[12];
     private final RectF mapAreaR = new RectF(), yRingR = new RectF(), xRingR = new RectF();
 
@@ -980,6 +982,8 @@ public class MinimapView extends View {
         drawText(c, "SETTINGS", r.centerX() - textWidth("SETTINGS", 3 * u) / 2, r.top + 18 * u, 3 * u);
 
         boolean ws = false, crt = false, hudHidden = false;
+        // A randomizer runs on the SNES core: the C port's own options don't apply.
+        boolean emu = emulatorMode();
         int feats = 0;
         if (!nativeBroken) {
             ws = GameState.isWidescreen();
@@ -1026,11 +1030,13 @@ public class MinimapView extends View {
                 v = !msuPack ? "NO PACK"
                         : msuOn != msuOnApplied ? "RESTART" : (msuOn ? "ON" : "OFF");
             }
+            else if (i == ROW_CHANGE_ROM) { label = "CHANGE ROM"; v = null; }
             else {
-                int f = i - 12;
+                int f = i - ROW_FEAT0;
                 label = FEAT_LABELS[f];
                 v = (((feats & FEAT_MASKS[f]) != 0) ^ FEAT_INVERT[f]) ? "ON" : "OFF";
             }
+            if (emu && emuOnlyRow(i)) v = "N A";  // the pixel font has no slash
             drawText(c, label, row.left + 22 * u, ty, 3 * u);
             if (v == null) {
                 // chevron for the remap sub-screen
@@ -1058,11 +1064,27 @@ public class MinimapView extends View {
         }
     }
 
+    // Rows for options of the C port (widescreen, its HUD, the X item, MSU-1,
+    // the [Features] tweaks) that do nothing while a real ROM is emulated.
+    private static boolean emuOnlyRow(int i) {
+        return i == 5 || i == 8 || i == 9 || i == 11 || i >= ROW_FEAT0;
+    }
+
     // A tap on the settings list (from onTouchEvent, once it's known not to be a drag).
     private void settingsTap(float x, float y) {
         if (nativeBroken || y < settingsListTop || y > settingsListBot) return;
         for (int i = 0; i < settingsRowR.length; i++) {
             if (!settingsRowR[i].contains(x, y)) continue;
+            if (emuOnlyRow(i) && emulatorMode()) return;
+            if (i == ROW_CHANGE_ROM) {
+                // Pick another randomizer seed, or the US ROM to go back to the
+                // C port; the setup screen restarts the app once it's done.
+                android.content.Intent pick = new android.content.Intent(getContext(), SetupActivity.class);
+                pick.putExtra(SetupActivity.EXTRA_CHANGE_ROM, true);
+                pick.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(pick);
+                return;
+            }
             if (i == 0) {
                 scanStateSlots();
                 statesMode = true;
@@ -1125,7 +1147,7 @@ public class MinimapView extends View {
                 msuOn = !msuOn;
                 updateIni("[Sound]", "EnableMSU", msuOn ? msuOnValue : "false");
             } else {
-                int f = i - 12;
+                int f = i - ROW_FEAT0;
                 boolean on = (GameState.getFeatures() & FEAT_MASKS[f]) == 0;
                 GameState.setFeature(FEAT_MASKS[f], on);
                 updateIni(FEAT_SECTIONS[f], FEAT_KEYS[f], on ? "1" : "0");
@@ -1190,7 +1212,7 @@ public class MinimapView extends View {
 
     // The settings-screen save state; slot 0 is reserved for the Autosave option.
     private java.io.File stateFile() {
-        return new java.io.File(getContext().getExternalFilesDir(null), "saves/save1.sav");
+        return new java.io.File(savesDir(), "save1.sav");
     }
 
     private void rowFlashSet(int row, String text) {
@@ -1318,7 +1340,19 @@ public class MinimapView extends View {
     }
 
     private java.io.File savesDir() {
-        return new java.io.File(getContext().getExternalFilesDir(null), "saves");
+        // a randomizer's states can't load into the C port (or vice versa), so
+        // emulation mode keeps them apart (matches EmuFrontend_SaveLoadSlot)
+        return new java.io.File(getContext().getExternalFilesDir(null),
+                emulatorMode() ? "saves/rando" : "saves");
+    }
+
+    private boolean emulatorMode() {
+        if (nativeBroken) return false;
+        try {
+            return GameState.isEmulatorMode();
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     /** Re-read which of the picker's slots hold a state, plus their thumbnails. */
