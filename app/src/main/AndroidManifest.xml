@@ -52,6 +52,9 @@
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
 
+    <!-- The randomizer seed generator talks to alttpr.com -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
 
     <!-- if you want to capture audio, uncomment this. -->
     <!-- <uses-permission android:name="android.permission.RECORD_AUDIO" /> -->
@@ -85,6 +88,17 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+        </activity>
+
+        <!-- Randomizer seed generator (alttpr.com API), opened from the setup
+             screen or the bottom screen's NEW SEED row. -->
+        <activity android:name="SeedActivity"
+            android:label="@string/app_name"
+            android:exported="false"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
+            >
         </activity>
 
         <activity android:name="CompanionActivity"

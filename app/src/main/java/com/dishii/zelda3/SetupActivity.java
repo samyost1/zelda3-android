@@ -268,7 +268,9 @@ public class SetupActivity extends Activity {
                 + "you'll be asked for the original US ROM afterwards.\n\n"
                 + "Playing a Randomizer seed (or the Japanese ROM)? Select that "
                 + "ROM instead. It runs on the built-in SNES emulator, so the app "
-                + "keeps a copy of it to play from.");
+                + "keeps a copy of it to play from.\n\n"
+                + "Or make a new seed right here from alttpr.com with your Japanese "
+                + "1.0 ROM.");
         blurb.setTextColor(Color.parseColor("#C8C8D0"));
         blurb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         blurb.setGravity(Gravity.CENTER);
@@ -293,6 +295,22 @@ public class SetupActivity extends Activity {
             }
         });
         root.addView(selectButton);
+
+        Button seedButton = new Button(this);
+        seedButton.setText("Generate a randomizer seed");
+        seedButton.setAllCaps(false);
+        seedButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        LinearLayout.LayoutParams seedLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        seedLp.topMargin = dp(12);
+        seedButton.setLayoutParams(seedLp);
+        seedButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                startActivity(new Intent(SetupActivity.this, SeedActivity.class));
+            }
+        });
+        root.addView(seedButton);
 
         // Shown once a randomizer ROM is set up without the US-ROM assets, to
         // start playing without adding the (optional) map art.
@@ -429,10 +447,17 @@ public class SetupActivity extends Activity {
 
         byte[] bps = readAsset(BUNDLED_BPS);
         if (!BpsPatcher.matchesSource(rom, bps)) {
+            if (SeedBuilder.isJp10(rom)) {
+                // the clean Japanese ROM is also what seeds get built from;
+                // keep it so the seed generator doesn't ask for it again
+                SeedActivity.saveJpRom(this, rom);
+            }
             if (pendingTranslation == null && isEmulatorRom(rom)) {
                 // A randomizer seed: keep the whole ROM, the SNES core runs it.
                 writeFileAtomic(dir, EMULATOR_ROM, rom);
-                setIniGeneral(dir, "EmulatorRom", EMULATOR_ROM);
+                // a spoiler log from a generated seed doesn't belong to this one
+                new File(dir, SeedActivity.SPOILER_FILE).delete();
+                setIniGeneral(this, dir, "EmulatorRom", EMULATOR_ROM);
                 Log.i(TAG, "Set up " + EMULATOR_ROM + " for emulation (" + rom.length + " bytes)");
                 if (assetsReady()) {
                     addingMapArt = false;
@@ -464,7 +489,7 @@ public class SetupActivity extends Activity {
             // Picking the US ROM (or a translation) switches back from a
             // randomizer to the regular C port.
             try {
-                setIniGeneral(dir, "EmulatorRom", "");
+                setIniGeneral(this, dir, "EmulatorRom", "");
             } catch (IOException e) {
                 Log.e(TAG, "couldn't clear EmulatorRom in zelda3.ini", e);
             }
@@ -475,7 +500,7 @@ public class SetupActivity extends Activity {
             // write the ini must not fail the whole setup - the game still
             // runs, just in English until Language is set by hand.
             try {
-                setIniGeneral(dir, "Language", pendingTranslation.code);
+                setIniGeneral(this, dir, "Language", pendingTranslation.code);
             } catch (IOException e) {
                 Log.e(TAG, "extracted the translation but couldn't set Language in zelda3.ini", e);
             }
@@ -526,7 +551,8 @@ public class SetupActivity extends Activity {
      * normally gets created on first game launch (see MainActivity), so seed
      * it from the bundled default here.
      */
-    private void setIniGeneral(File dir, String key, String value) throws IOException {
+    static void setIniGeneral(android.content.Context ctx, File dir, String key, String value)
+            throws IOException {
         File ini = new File(dir, "zelda3.ini");
         String text;
         if (ini.isFile()) {
@@ -539,7 +565,12 @@ public class SetupActivity extends Activity {
             }
             text = new String(raw, "UTF-8");
         } else {
-            text = new String(readAsset("zelda3.ini"), "UTF-8");
+            InputStream in = ctx.getAssets().open("zelda3.ini");
+            try {
+                text = new String(readFully(in), "UTF-8");
+            } finally {
+                in.close();
+            }
         }
 
         String line = key + " = " + value;

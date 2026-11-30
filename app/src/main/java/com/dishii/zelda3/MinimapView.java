@@ -145,7 +145,7 @@ public class MinimapView extends View {
     private final RectF tabItemsR = new RectF(), tabGearR = new RectF(), tabMapR = new RectF();
     private final RectF tabSettingsR = new RectF(), remapBackR = new RectF();
     // rows 0-11 fixed, 12 = CHANGE ROM, then the feature toggles
-    private static final int ROW_CHANGE_ROM = 12, ROW_FEAT0 = 13;
+    private static final int ROW_CHANGE_ROM = 12, ROW_NEW_SEED = 13, ROW_SPOILER = 14, ROW_FEAT0 = 15;
     private final RectF[] settingsRowR = new RectF[ROW_FEAT0 + FEAT_MASKS.length];
     private final RectF[] remapRowR = new RectF[12];
     private final RectF mapAreaR = new RectF(), yRingR = new RectF(), xRingR = new RectF();
@@ -202,6 +202,23 @@ public class MinimapView extends View {
     private float statesListTop, statesListBot;
     private boolean statesTouch, statesScrolling;
     private float statesTouchStartY, statesTouchLastY;
+
+    // SPOILER LOG sub-screen: the generated seed's spoiler (SeedActivity writes
+    // it), drawn with a normal font since the pixel font is A-Z only. It opens
+    // on the seed's settings; the item locations wait for SHOW SPOILERS.
+    private boolean spoilerMode = false, spoilerRevealed = false;
+    private final RectF spoilerBackR = new RectF(), spoilerRevealR = new RectF();
+    private java.util.List<String> spoilerRaw;           // file lines
+    private final java.util.List<String> spoilerLines = new java.util.ArrayList<>();
+    private final java.util.List<Integer> spoilerKinds = new java.util.ArrayList<>();
+    private float spoilerWrapW = -1;
+    private boolean spoilerWrapRevealed;
+    private float spoilerScroll, spoilerMaxScroll, spoilerListTop, spoilerListBot;
+    private boolean spoilerTouch, spoilerScrolling;
+    private float spoilerTouchStartY, spoilerTouchLastY, spoilerFling;
+    private long spoilerFlingAt;
+    private android.view.VelocityTracker spoilerVelocity;
+    private final android.text.TextPaint spoilerPaint = new android.text.TextPaint(Paint.ANTI_ALIAS_FLAG);
     private static final String[] MONTHS = {
         "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
     };
@@ -979,6 +996,10 @@ public class MinimapView extends View {
             drawStatesPanel(c, r);
             return;
         }
+        if (spoilerMode) {
+            drawSpoilerPanel(c, r);
+            return;
+        }
         drawText(c, "SETTINGS", r.centerX() - textWidth("SETTINGS", 3 * u) / 2, r.top + 18 * u, 3 * u);
 
         boolean ws = false, crt = false, hudHidden = false;
@@ -1031,6 +1052,8 @@ public class MinimapView extends View {
                         : msuOn != msuOnApplied ? "RESTART" : (msuOn ? "ON" : "OFF");
             }
             else if (i == ROW_CHANGE_ROM) { label = "CHANGE ROM"; v = null; }
+            else if (i == ROW_NEW_SEED) { label = "NEW SEED"; v = null; }
+            else if (i == ROW_SPOILER) { label = "SPOILER LOG"; v = spoilerFile().isFile() ? null : "NONE"; }
             else {
                 int f = i - ROW_FEAT0;
                 label = FEAT_LABELS[f];
@@ -1083,6 +1106,23 @@ public class MinimapView extends View {
                 pick.putExtra(SetupActivity.EXTRA_CHANGE_ROM, true);
                 pick.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
                 getContext().startActivity(pick);
+                return;
+            }
+            if (i == ROW_NEW_SEED) {
+                // make a seed through alttpr.com; Play there restarts into it
+                android.content.Intent seed = new android.content.Intent(getContext(), SeedActivity.class);
+                seed.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(seed);
+                return;
+            }
+            if (i == ROW_SPOILER) {
+                if (loadSpoiler()) {
+                    spoilerMode = true;
+                    spoilerRevealed = false;
+                    spoilerScroll = 0;
+                    spoilerFling = 0;
+                    spoilerWrapW = -1;
+                }
                 return;
             }
             if (i == 0) {
@@ -1317,6 +1357,131 @@ public class MinimapView extends View {
         for (int i = 0; i < STATE_SLOTS; i++) {
             if (stateSaveR[i].contains(x, y)) { requestState(i, true); return; }
             if (stateLoadR[i].contains(x, y) && stateStamp[i] != 0) { requestState(i, false); return; }
+        }
+    }
+
+    private java.io.File spoilerFile() {
+        return new java.io.File(getContext().getExternalFilesDir(null), SeedActivity.SPOILER_FILE);
+    }
+
+    private boolean loadSpoiler() {
+        java.io.File f = spoilerFile();
+        if (!f.isFile()) return false;
+        try {
+            spoilerRaw = SpoilerText.lines(new String(AlttprClient.readFile(f), "UTF-8"));
+            return true;
+        } catch (java.io.IOException e) {
+            Log.w("MinimapView", "spoiler unreadable", e);
+            return false;
+        }
+    }
+
+    // line kinds: 0 entry, 1 "# " section, 2 "## " sub-section
+    private void wrapSpoiler(float width) {
+        spoilerLines.clear();
+        spoilerKinds.clear();
+        boolean pastSettings = false;
+        for (String raw : spoilerRaw) {
+            int kind = raw.startsWith("## ") ? 2 : raw.startsWith("# ") ? 1 : 0;
+            String t = kind == 2 ? raw.substring(3) : kind == 1 ? raw.substring(2) : raw;
+            // before SHOW SPOILERS only the seed info and settings are shown
+            if (kind == 1 && !t.equals("Seed") && !t.equals("Settings") && !t.equals("No spoiler log")) {
+                pastSettings = true;
+            }
+            if (pastSettings && !spoilerRevealed) break;
+            setSpoilerPaint(kind);
+            while (true) {
+                int n = spoilerPaint.breakText(t, true, width, null);
+                if (n >= t.length()) {
+                    spoilerLines.add(t);
+                    spoilerKinds.add(kind);
+                    break;
+                }
+                // break at a space past the continuation indent, else mid-word
+                int cut = t.lastIndexOf(' ', n);
+                if (cut <= 4) cut = Math.min(t.length(), Math.max(5, n));
+                spoilerLines.add(t.substring(0, cut));
+                spoilerKinds.add(kind);
+                String rest = t.substring(cut).trim();
+                if (rest.isEmpty()) break;
+                t = "    " + rest;   // indent the continuation
+            }
+        }
+        spoilerWrapW = width;
+        spoilerWrapRevealed = spoilerRevealed;
+    }
+
+    private void setSpoilerPaint(int kind) {
+        spoilerPaint.setTypeface(kind == 0 ? android.graphics.Typeface.DEFAULT : android.graphics.Typeface.DEFAULT_BOLD);
+        spoilerPaint.setTextSize(kind == 1 ? 26 * u : kind == 2 ? 22 * u : 20 * u);
+        spoilerPaint.setColor(kind == 1 ? COL_GOLD : kind == 2 ? Color.rgb(214, 180, 110) : Color.rgb(222, 222, 228));
+    }
+
+    private float spoilerLineH(int kind) {
+        return kind == 1 ? 44 * u : kind == 2 ? 34 * u : 28 * u;
+    }
+
+    private void drawSpoilerPanel(Canvas c, RectF r) {
+        drawText(c, "SPOILER LOG", r.centerX() - textWidth("SPOILER LOG", 3 * u) / 2, r.top + 18 * u, 3 * u);
+        spoilerBackR.set(r.left + 20 * u, r.top + 12 * u, r.left + 110 * u, r.top + 50 * u);
+        fill.setColor(Color.rgb(28, 28, 28));
+        c.drawRoundRect(spoilerBackR, 8 * u, 8 * u, fill);
+        stroke.setStrokeWidth(3 * u); stroke.setColor(COL_GOLD_DARK);
+        c.drawRoundRect(spoilerBackR, 8 * u, 8 * u, stroke);
+        drawText(c, "BACK", spoilerBackR.centerX() - textWidth("BACK", 2.2f * u) / 2,
+                spoilerBackR.centerY() - 9 * u, 2.2f * u);
+        if (spoilerRaw == null) return;
+
+        float left = r.left + 28 * u, width = r.width() - 64 * u;
+        if (width != spoilerWrapW || spoilerRevealed != spoilerWrapRevealed) wrapSpoiler(width);
+        spoilerListTop = r.top + 62 * u;
+        spoilerListBot = r.bottom - 16 * u;
+        float total = 0;
+        for (int k : spoilerKinds) total += spoilerLineH(k);
+        float buttonH = spoilerRevealed ? 0 : 90 * u;
+        spoilerMaxScroll = Math.max(0, total + buttonH - (spoilerListBot - spoilerListTop));
+
+        // a fling keeps the list moving after the finger lifts, slowing down
+        if (spoilerFling != 0 && !spoilerTouch) {
+            long now = System.nanoTime();
+            float dt = Math.min(0.05f, (now - spoilerFlingAt) / 1e9f);
+            spoilerFlingAt = now;
+            spoilerScroll += spoilerFling * dt;
+            spoilerFling *= (float) Math.pow(0.05, dt);
+            if (Math.abs(spoilerFling) < 40 * u || spoilerScroll <= 0 || spoilerScroll >= spoilerMaxScroll) spoilerFling = 0;
+        }
+        spoilerScroll = clamp(spoilerScroll, 0, spoilerMaxScroll);
+
+        c.save();
+        c.clipRect(r.left + 12 * u, spoilerListTop, r.right - 12 * u, spoilerListBot);
+        float y = spoilerListTop - spoilerScroll;
+        for (int i = 0; i < spoilerLines.size(); i++) {
+            int kind = spoilerKinds.get(i);
+            float h = spoilerLineH(kind);
+            if (y + h >= spoilerListTop && y <= spoilerListBot) {
+                setSpoilerPaint(kind);
+                c.drawText(spoilerLines.get(i), left, y + h - (kind == 1 ? 12 : 8) * u, spoilerPaint);
+            }
+            y += h;
+        }
+        if (!spoilerRevealed) {
+            spoilerRevealR.set(left, y + 20 * u, left + Math.min(width, 360 * u), y + 76 * u);
+            drawStateButton(c, spoilerRevealR, "SHOW SPOILERS", true);
+        } else {
+            spoilerRevealR.setEmpty();
+        }
+        c.restore();
+
+        if (spoilerMaxScroll > 0) {
+            float span = spoilerListBot - spoilerListTop;
+            float thumbH = Math.max(40 * u, span * span / (span + spoilerMaxScroll));
+            float thumbY = spoilerListTop + (span - thumbH) * (spoilerScroll / spoilerMaxScroll);
+            fill.setColor(Color.rgb(28, 28, 28));
+            dst.set(r.right - 20 * u, spoilerListTop, r.right - 14 * u, spoilerListBot);
+            c.drawRoundRect(dst, 3 * u, 3 * u, fill);
+            fill.setColor(COL_GOLD_DARK);
+            dst.set(r.right - 20 * u, thumbY, r.right - 14 * u, thumbY + thumbH);
+            c.drawRoundRect(dst, 3 * u, 3 * u, fill);
         }
     }
 
@@ -2006,6 +2171,29 @@ public class MinimapView extends View {
                     statesTouch = false;
                 }
             }
+            if (spoilerTouch) {
+                if (spoilerVelocity != null) spoilerVelocity.addMovement(ev);
+                if (action == MotionEvent.ACTION_MOVE) {
+                    if (Math.abs(y - spoilerTouchStartY) > 18 * u) spoilerScrolling = true;
+                    if (spoilerScrolling)
+                        spoilerScroll = clamp(spoilerScroll + (spoilerTouchLastY - y), 0, spoilerMaxScroll);
+                    spoilerTouchLastY = y;
+                } else {
+                    if (action == MotionEvent.ACTION_UP && spoilerScrolling && spoilerVelocity != null) {
+                        spoilerVelocity.computeCurrentVelocity(1000);
+                        spoilerFling = -spoilerVelocity.getYVelocity();
+                        spoilerFlingAt = System.nanoTime();
+                    } else if (action == MotionEvent.ACTION_UP && !spoilerScrolling && spoilerMode
+                            && spoilerRevealR.contains(x, y)) {
+                        spoilerRevealed = true;
+                    }
+                    if (spoilerVelocity != null) {
+                        spoilerVelocity.recycle();
+                        spoilerVelocity = null;
+                    }
+                    spoilerTouch = false;
+                }
+            }
             if (settingsTouch) {
                 if (action == MotionEvent.ACTION_MOVE) {
                     if (Math.abs(y - settingsTouchStartY) > 18 * u) settingsScrolling = true;
@@ -2014,7 +2202,7 @@ public class MinimapView extends View {
                     settingsTouchLastY = y;
                 } else {
                     if (action == MotionEvent.ACTION_UP && !settingsScrolling
-                            && tab == TAB_SETTINGS && !remapMode && !statesMode)
+                            && tab == TAB_SETTINGS && !remapMode && !statesMode && !spoilerMode)
                         settingsTap(x, y);
                     settingsTouch = false;
                 }
@@ -2049,6 +2237,20 @@ public class MinimapView extends View {
         }
 
         if (tab == TAB_SETTINGS) {
+            if (spoilerMode) {
+                if (spoilerBackR.contains(x, y)) { leaveSubPanel(); return true; }
+                if (mapAreaR.contains(x, y)) {
+                    // taps (SHOW SPOILERS) and drag/fling scrolling resolve on MOVE/UP
+                    spoilerTouch = true;
+                    spoilerScrolling = false;
+                    spoilerFling = 0;
+                    spoilerTouchStartY = spoilerTouchLastY = y;
+                    if (spoilerVelocity != null) spoilerVelocity.recycle();
+                    spoilerVelocity = android.view.VelocityTracker.obtain();
+                    spoilerVelocity.addMovement(ev);
+                }
+                return true;
+            }
             if (statesMode) {
                 if (statesBackR.contains(x, y)) { leaveSubPanel(); return true; }
                 if (mapAreaR.contains(x, y)) {
@@ -2157,6 +2359,11 @@ public class MinimapView extends View {
         statesMode = false;
         statesTouch = false;
         statesScroll = 0;
+        spoilerMode = false;
+        spoilerRevealed = false;
+        spoilerTouch = false;
+        spoilerFling = 0;
+        spoilerRaw = null;
         armedRing = 0;   // leaving/changing tabs cancels a pending assignment
     }
 
