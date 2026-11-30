@@ -1149,6 +1149,11 @@ static void EmuFrontend_Start(const char *rom_path) {
   g_emu_rom_crc = Crc32(data, length);
   if (!EmuStandalone_Init(g_ram, data, length))
     Die("The ROM set in EmulatorRom isn't a supported SNES ROM");
+  // Without zelda3_assets.dat (a seed set up with only the Japanese ROM) the
+  // second screen takes its maps and icons from the seed itself.
+  extern bool SS_LoadAssetsFromRom(const uint8 *rom, size_t size);
+  if (SS_LoadAssetsFromRom(data, length))
+    printf("Second screen art taken from the ROM\n");
   free(file);
   EmuFrontend_MakeDirs();
 

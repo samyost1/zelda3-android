@@ -459,14 +459,10 @@ public class SetupActivity extends Activity {
                 new File(dir, SeedActivity.SPOILER_FILE).delete();
                 setIniGeneral(this, dir, "EmulatorRom", EMULATOR_ROM);
                 Log.i(TAG, "Set up " + EMULATOR_ROM + " for emulation (" + rom.length + " bytes)");
-                if (assetsReady()) {
-                    addingMapArt = false;
-                    return null;
-                }
-                addingMapArt = true;
-                return "Randomizer ROM is ready.\n\n"
-                        + "Optional: also select your original US ROM so the bottom "
-                        + "screen can draw its maps and item icons. Or tap Play.";
+                // The bottom screen takes its maps and icons from the seed
+                // itself (ss_rom_assets.c), so the US ROM isn't needed.
+                addingMapArt = false;
+                return null;
             }
             pendingTranslation = TranslationExtractor.extract(rom);
             return "Found " + pendingTranslation.displayName + ".\n\n"
