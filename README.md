@@ -21,7 +21,7 @@ This branch also builds the second screen for desktop/handheld Linux (SDL2), so 
 
 # Instructions
 
-1. Build the APK (see [Building](#building)) and install it. This fork doesn't publish release builds yet. It uses the same app ID as the original app, so uninstall that first, and back up `Android/data/com.dishii.zelda3/files` (saves, states and zelda3.ini) before you do.
+1. Install the APK from this fork's [releases page](https://github.com/CHADALAK1/zelda3-android/releases), or build it yourself (see [Building](#building)). It uses the same app ID as the original app but a different signing key, so uninstall the original first, and back up `Android/data/com.dishii.zelda3/files` (saves, states and zelda3.ini) before you do.
 2. Launch the app and tap "Select ROM" when asked, then pick your "Legend of Zelda, The - A Link to the Past (USA)" rom file.
 3. That's it. The app extracts the game assets once and boots straight into the game. Every launch after that goes directly to the game.
 
