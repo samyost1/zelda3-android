@@ -403,13 +403,13 @@ int ZeldaGetSnesHeight(void) {
 
 // Toggle the extended aspect ratio while running (game thread).
 void ZeldaSetWidescreen(bool enable) {
-  if (g_emu_standalone)
-    return;  // a real ROM only draws 256 pixels wide
   int extra = enable ? (g_snes_height * 16 / 9 - 256) / 2 : 0;
   g_config.extended_aspect_ratio = extra;
   g_zenv.ppu->extraLeftRight = UintMin(extra, kPpuExtraLeftRight);
   if (!enable)
     PpuSetExtraSideSpace(g_zenv.ppu, 0, 0, 0);
+  if (g_emu_standalone)
+    EmuStandalone_SetWidescreen(extra);  // the emulated PPU draws the real ROM's frames
   g_snes_width = extra * 2 + 256;
   if (g_renderer && !g_config.ignore_aspect_ratio)
     SDL_RenderSetLogicalSize(g_renderer, g_snes_width, g_snes_height);
@@ -457,7 +457,10 @@ int main(int argc, char** argv) {
   ZeldaInitialize();
   if (emulate_rom) {
     EmuFrontend_Start(g_config.emulator_rom);
-    g_config.extended_aspect_ratio = 0;
+    // widescreen works for real ROMs too (extra columns from the renderer);
+    // the 240-line mode and the C port's feature tweaks don't
+    g_config.extended_aspect_ratio = UintMin(g_config.extended_aspect_ratio, kPpuExtraLeftRight);
+    EmuStandalone_SetWidescreen(g_config.extended_aspect_ratio);
     g_config.extend_y = false;
     g_config.features0 = 0;
   }

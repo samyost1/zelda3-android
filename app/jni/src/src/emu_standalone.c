@@ -47,8 +47,10 @@ bool g_emu_standalone;
 static Snes *g_es;
 static int g_es_cyc;    // master cycles into the current line
 static int g_es_vpos;   // current line
-static uint32 g_es_frame[kEmuScreenWidth * 240];    // being drawn
-static uint32 g_es_display[kEmuScreenWidth * 240];  // last finished frame
+// Frames are up to kPpuXPixels wide: widescreen adds columns on both sides.
+static uint32 g_es_frame[kPpuXPixels * 240];    // being drawn
+static uint32 g_es_display[kPpuXPixels * 240];  // last finished frame
+static int g_es_extra;  // widescreen columns on each side, 0 = the normal 256
 static uint8 *g_es_sram_shadow;
 static int g_es_sram_counter;
 
@@ -340,6 +342,70 @@ static void Es_MaybeEndCall(void) {
   }
 }
 
+// ---- widescreen ----
+// The renderer can draw extra columns on both sides (zelda3's widescreen),
+// and the original game already keeps enough of the scene in VRAM for them:
+// zelda3 never had to change its tile loading for widescreen. What it did
+// change is how far out sprites stay alive, which a real ROM keeps as is, so
+// enemies show up to about 48 pixels past the old right edge and 64 past the
+// left. How far the picture may extend each frame (so you see black instead
+// of whatever is outside the area or room) is zelda3's ConfigurePpuSideSpace
+// (zelda_rtl.c), reading the same RAM, which seeds keep where 1.0 has it.
+void EmuStandalone_SetWidescreen(int extra) {
+  if (extra < 0) extra = 0;
+  if (extra > kPpuExtraLeftRight) extra = kPpuExtraLeftRight;
+  g_es_extra = extra;
+  if (g_es) {
+    g_es->ppu->extraLeftRight = extra;
+    if (!extra)
+      PpuSetExtraSideSpace(g_es->ppu, 0, 0, 0);
+  }
+  memset(g_es_display, 0, sizeof(g_es_display));
+}
+
+static int Es_Word(const uint8 *r, int adr) {
+  return r[adr] | r[adr + 1] << 8;
+}
+
+static int Es_Max0(int v) {
+  return v < 0 ? 0 : v;
+}
+
+static void Es_ConfigureSideSpace(void) {
+  const uint8 *r = g_es->ram;
+  int left = 0, right = 0, bottom = 0;
+  int module = r[0x10], mod = module;
+  if (mod == 0x0e)
+    mod = r[0x10c];  // saved_module_for_menu
+  // loading and transition modules follow the indoor/outdoor rules
+  // (zelda3's WidescreenVisualFixes)
+  if (mod == 6 || mod == 8 || mod == 10 || (mod >= 15 && mod <= 19) || (mod >= 21 && mod <= 23))
+    mod = r[0x1b] ? 7 : 9;  // player_is_indoors
+  int scroll_x = Es_Word(r, 0xe2), scroll_y = Es_Word(r, 0xe8);  // BG2HOFS/BG2VOFS_copy2
+  if (mod == 9) {
+    if (module == 0x0e && r[0x11] == 7 && r[0x200] >= 4) {  // the world map
+      left = right = kPpuExtraLeftRight;
+      bottom = 16;
+    } else {  // outdoors: ow_scroll_vars0 = { ystart, yend, xstart, xend }
+      left = scroll_x - Es_Word(r, 0x604);
+      right = Es_Word(r, 0x606) - scroll_x;
+      bottom = Es_Word(r, 0x602) - scroll_y;
+    }
+  } else if (mod == 7) {
+    // indoors: room_bounds_x at $0608, room_bounds_y at $0600; nothing extra
+    // in a dark room while the lantern's light cone is up
+    if (!(r[0x458] && r[0x1d])) {
+      int qm = r[0xa6] >> 1;
+      left = scroll_x - Es_Word(r, 0x608 + qm * 2);
+      right = Es_Word(r, 0x608 + (qm + 2) * 2) - scroll_x;
+    }
+    int qy = r[0xa7] >> 1;
+    bottom = Es_Word(r, 0x600 + (qy + 2) * 2) - scroll_y;
+  }
+  // title, file select and cutscenes: the 4:3 picture with black sides
+  PpuSetExtraSideSpace(g_es->ppu, Es_Max0(left), Es_Max0(right), Es_Max0(bottom));
+}
+
 // Hide the HUD the way zelda3 does (nmi.c): overwrite its 165 tilemap words
 // in VRAM with a blank tile, right before the frame is drawn, so the copy
 // the game uploads in vblank never shows. Only in normal play (dungeon,
@@ -381,15 +447,14 @@ static void Es_HideHud(void) {
 bool EmuStandalone_Init(uint8 *ram, const uint8 *rom, size_t rom_size) {
   g_snes_standalone = true;
   g_es = snes_init(ram);
-  // Plain 256 wide output: the widescreen margins only exist for the C port.
-  g_es->ppu->extraLeftRight = 0;
+  g_es->ppu->extraLeftRight = g_es_extra;
   uint8 *copy = (uint8 *)malloc(rom_size);
   memcpy(copy, rom, rom_size);
   bool ok = snes_loadRom(g_es, copy, (int)rom_size);  // also resets
   free(copy);
   if (!ok)
     return false;
-  g_es->ppu->extraLeftRight = 0;
+  g_es->ppu->extraLeftRight = g_es_extra;
   free(g_es_sram_shadow);
   g_es_sram_shadow = NULL;
   if (g_es->cart->ramSize) {
@@ -420,7 +485,7 @@ void EmuStandalone_Reset(void) {
     memcpy(g_es->cart->ram, keep, n);
     free(keep);
   }
-  g_es->ppu->extraLeftRight = 0;
+  g_es->ppu->extraLeftRight = g_es_extra;
   g_es_cyc = 0;
   g_es_vpos = 0;
   g_es_hud_blanked = false;
@@ -500,7 +565,11 @@ static void Es_RunLine(void) {
     s->inVblank = false;
     s->inNmi = false;
     Es_HideHud();
-    PpuBeginDrawing(s->ppu, (uint8 *)g_es_frame, kEmuScreenWidth * 4, kPpuRenderFlags_NewRenderer);
+    if (g_es_extra)
+      Es_ConfigureSideSpace();
+    // widescreen shows more of the scene at once, so lift the 32 sprites per line limit
+    PpuBeginDrawing(s->ppu, (uint8 *)g_es_frame, (kEmuScreenWidth + 2 * g_es_extra) * 4,
+                    kPpuRenderFlags_NewRenderer | (g_es_extra ? kPpuRenderFlags_NoSpriteLimits : 0));
     dma_initHdma(s->dma);
     Es_Advance(s->dma->hdmaTimer);
     s->dma->hdmaTimer = 0;
@@ -513,7 +582,7 @@ static void Es_RunLine(void) {
     }
     if (s->nmiEnabled)
       s->cpu->nmiWanted = true;
-    memcpy(g_es_display, g_es_frame, sizeof(g_es_display));
+    memcpy(g_es_display, g_es_frame, (kEmuScreenWidth + 2 * g_es_extra) * 240 * sizeof(uint32));
   }
 
   static const int kEvents[3] = { kRenderPoint, kHblankPoint, kMasterCyclesPerLine };
@@ -586,9 +655,14 @@ const uint32 *EmuStandalone_GetFrame(void) {
   return g_es_display;
 }
 
+int EmuStandalone_FrameWidth(void) {
+  return kEmuScreenWidth + 2 * g_es_extra;
+}
+
 void EmuStandalone_CopyFrame(uint8 *dst, size_t pitch) {
+  int w = EmuStandalone_FrameWidth();
   for (int y = 0; y < kEmuScreenHeight; y++)
-    memcpy(dst + y * pitch, &g_es_display[y * kEmuScreenWidth], kEmuScreenWidth * 4);
+    memcpy(dst + y * pitch, &g_es_display[y * w], w * 4);
 }
 
 // |samples| output frames cover one emulated frame (the frontend sizes its
@@ -762,6 +836,7 @@ bool EmuStandalone_LoadState(const uint8 *src, size_t size) {
   st.r = src;
   st.size = size;
   Es_SaveLoad(&Es_Load, &st);
+  g_es->ppu->extraLeftRight = g_es_extra;
   // force the brightness table to be rebuilt for the restored PPU
   g_es->ppu->lastBrightnessMult = 0xff;
   g_es->ppu->lastMosaicModulo = 0xff;

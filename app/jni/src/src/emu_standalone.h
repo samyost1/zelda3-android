@@ -51,6 +51,10 @@ void EmuStandalone_SetMsu(const char *track_prefix, int volume_percent, int outp
 // Blank the game's HUD on the top screen during gameplay (the second screen
 // shows hearts, magic and counters already).
 void EmuStandalone_SetHideHud(bool hide);
+// Widescreen: extra columns drawn on each side (0 = the normal 256 pixels,
+// at most kPpuExtraLeftRight). Frames are then FrameWidth() pixels wide.
+void EmuStandalone_SetWidescreen(int extra);
+int EmuStandalone_FrameWidth(void);
 // The loaded cartridge ROM (randomizer settings like quickswap live in it).
 uint8 *EmuStandalone_GetRom(size_t *size);
 

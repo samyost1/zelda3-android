@@ -835,11 +835,17 @@ void SecondScreen_RunFrameHook(void) {
     g_ss_has_outdoor = true;
   }
   if (g_emu_standalone) {
-    // Running a real ROM: the zelda3-only options (widescreen, feature bits,
-    // touch equip) would poke the C port's state into the ROM's RAM, so
-    // they're dropped. Save states, the CRT filter, hiding the top HUD (done
-    // in VRAM by the emulator) and the randomizer's own settings work.
-    g_pending_widescreen = -1;
+    // Running a real ROM: the C port's feature bits and X item would poke
+    // zelda3's own state into the ROM's RAM, so they're dropped. Widescreen
+    // (the emulated PPU draws the extra columns), save states, the CRT
+    // filter, hiding the top HUD (done in VRAM by the emulator), touch equip,
+    // the assists and the randomizer's own settings work.
+    int wide = g_pending_widescreen;
+    if (wide >= 0) {
+      g_pending_widescreen = -1;
+      extern void ZeldaSetWidescreen(bool enable);
+      ZeldaSetWidescreen(wide != 0);
+    }
     g_pending_features_on = g_pending_features_off = 0;
     int equip = g_pending_equip_slot;
     g_pending_equip_slot = g_pending_assign_x_slot = 0;

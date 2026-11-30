@@ -57,6 +57,7 @@ To go back to the regular game, use CHANGE ROM and pick the US ROM. Each seed ge
 
 While a seed runs, the settings screen lists what applies to it:
 - save states, button remapping, autosave, the CRT filters and swapping screens, as usual
+- **WIDESCREEN**: 16:9 for seeds too. The original game already keeps enough of the map loaded for the wider view; what zelda3 changes for its own widescreen (sprites staying active further out) a seed can't, so enemies past about 48 pixels beyond the old right edge, or 64 beyond the left, only appear once they're closer. At the edge of an area or room the extra space is black, as in the regular game.
 - **TOP SCREEN HUD**: hides the seed's HUD on the top screen, since the bottom screen shows hearts, magic and counters
 - **MSU-1 MUSIC**: randomizer seeds have MSU-1 support built in, so a standard MSU-1 pack (`.pcm` tracks, see below) plays in them; zelda3's `.opuz` packs don't
 - the seed's own options, which take effect at once: **QUICKSWAP**, **LOW HP BEEP**, **HEART COLOR**, **MENU SPEED** and **REDUCE FLASHING**. Changes made here carry over to seed files you pick later; a newly generated seed starts from the look chosen on the New Seed screen.
@@ -67,7 +68,7 @@ While a seed runs, the settings screen lists what applies to it:
 
 Tapping an item on the bottom screen's Items tab equips it, as in the regular game.
 
-zelda3's own extras (widescreen, the X item ring and the [Features] tweaks) change the C port's game code, so they can't apply to a seed and aren't listed then. On a desktop build, `zelda3 --rom seed.sfc` runs a seed the same way.
+zelda3's X item ring and [Features] tweaks change the C port's game code, so they can't apply to a seed and aren't listed then. On a desktop build, `zelda3 --rom seed.sfc` runs a seed the same way.
 
 ## Settings
 

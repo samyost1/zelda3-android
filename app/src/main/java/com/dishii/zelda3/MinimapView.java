@@ -1198,11 +1198,11 @@ public class MinimapView extends View {
         }
     }
 
-    // Rows for options of the C port (widescreen, the X item, the [Features]
-    // tweaks) that change zelda3's own game code, so they can't apply to a
-    // real ROM and aren't listed while one runs.
+    // Rows for options of the C port (the X item, the [Features] tweaks) that
+    // change zelda3's own game code, so they can't apply to a real ROM and
+    // aren't listed while one runs. (Widescreen works for seeds too.)
     private static boolean hiddenInEmu(int i) {
-        return i == 5 || i == 9 || (i >= ROW_FEAT0 && i < ROW_RANDO0);
+        return i == 9 || (i >= ROW_FEAT0 && i < ROW_RANDO0);
     }
 
     private int randoSetting(int id) {
