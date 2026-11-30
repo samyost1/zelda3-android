@@ -60,8 +60,14 @@ While a seed runs, the settings screen lists what applies to it:
 - **TOP SCREEN HUD**: hides the seed's HUD on the top screen, since the bottom screen shows hearts, magic and counters
 - **MSU-1 MUSIC**: randomizer seeds have MSU-1 support built in, so a standard MSU-1 pack (`.pcm` tracks, see below) plays in them; zelda3's `.opuz` packs don't
 - the seed's own options, which take effect at once: **QUICKSWAP**, **LOW HP BEEP**, **HEART COLOR**, **MENU SPEED** and **REDUCE FLASHING**. Changes made here carry over to seed files you pick later; a newly generated seed starts from the look chosen on the New Seed screen.
+- **ASSISTS**, optional help for players starting out (yes, they're cheats):
+  - infinite hearts, magic, bombs and arrows (these stay on across launches until switched off)
+  - refill hearts, magic, bombs or arrows, add 300 rupees, and all maps and compasses
+  - give an item: sword, shield, armor, gloves and bow go up one level each time; most other items too, plus small keys, big keys, maps and compasses inside a dungeon. Link holds the item up just as when an NPC hands it over; if he's busy (swimming, in a menu, as a bunny) it's handed over once he's standing normally.
 
-zelda3's own extras (widescreen, the X item ring and the [Features] tweaks) change the C port's game code, so they can't apply to a seed and aren't listed then. Touch equipping isn't available for seeds either. On a desktop build, `zelda3 --rom seed.sfc` runs a seed the same way.
+Tapping an item on the bottom screen's Items tab equips it, as in the regular game.
+
+zelda3's own extras (widescreen, the X item ring and the [Features] tweaks) change the C port's game code, so they can't apply to a seed and aren't listed then. On a desktop build, `zelda3 --rom seed.sfc` runs a seed the same way.
 
 ## Settings
 

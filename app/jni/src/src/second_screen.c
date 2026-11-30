@@ -699,6 +699,127 @@ static void SS_ApplyRandoSettings(void) {
   }
 }
 
+// ---- assists (emulation mode, randomizer seeds) ----
+// Helpers for players starting out: hand over items, refill hearts/magic/
+// ammo, infinite hearts/magic/bombs/arrows, all maps and compasses.
+// Items go through the game's own receive routine (Link_ReceiveItem), called
+// between frames by the emulator (EmuStandalone_QueueCall) just like an NPC
+// handing something over, so progressive items, graphics and the HUD all
+// update the way they do in play. Refills use the game's own refill
+// counters; the infinite bombs/arrows/magic flags are the randomizer's own
+// (its escape assist uses them).
+enum { kAssist_InfHearts, kAssist_InfMagic, kAssist_InfBombs, kAssist_InfArrows, kAssist_Count };
+enum {
+  kAction_RefillHearts, kAction_RefillMagic, kAction_RefillBombs, kAction_RefillArrows,
+  kAction_AddRupees, kAction_MapsAndCompasses, kAction_Count,
+};
+static const uint32 kRandoLinkReceiveItem = 0x87999d;   // $07:999D in the 1.0 ROM
+static const uint32 kRandoHudRefreshIcon = 0x8ddb7f;    // $0D:DB7F
+static volatile uint8 g_assist_on[kAssist_Count];
+static uint8 g_assist_applied[kAssist_Count];
+static volatile uint32 g_assist_actions;
+static volatile int g_give_ring[16];
+static volatile unsigned g_give_wr, g_give_rd;
+
+static uint32 SS_RomFileOffset(uint32 ea) { return ((ea >> 16) & 0x7f) * 0x8000 + (ea & 0x7fff); }
+
+// The seed's ROM when it has the 1.0 routines the assists call, else NULL.
+static uint8 *SS_AssistRom(void) {
+  uint8 *rom = SS_RandoRom();
+  if (!rom) return NULL;
+  static const uint8 kReceiveItem[5] = { 0x8b, 0x4b, 0xab, 0xa5, 0x4d };   // PHB PHK PLB LDA $4D
+  static const uint8 kRefreshIcon[6] = { 0x8b, 0x4b, 0xab, 0x20, 0x99, 0xe3 };
+  if (memcmp(rom + SS_RomFileOffset(kRandoLinkReceiveItem), kReceiveItem, 5) ||
+      memcmp(rom + SS_RomFileOffset(kRandoHudRefreshIcon), kRefreshIcon, 6))
+    return NULL;
+  return rom;
+}
+
+bool SS_AssistsAvailable(void) { return SS_AssistRom() != NULL; }
+
+void SS_SetAssist(int id, bool on) {
+  if (id >= 0 && id < kAssist_Count) g_assist_on[id] = on;
+}
+
+bool SS_GetAssist(int id) {
+  return id >= 0 && id < kAssist_Count && g_assist_on[id];
+}
+
+void SS_AssistAction(int action) {
+  if (action >= 0 && action < kAction_Count) g_assist_actions |= 1u << action;
+}
+
+// Queue an item (randomizer item id) for Link. 1 = queued; -1 = a dungeon
+// item (key, big key, map, compass) asked for outside a dungeon; 0 = can't.
+int SS_GiveItem(int item) {
+  if (!SS_AssistRom() || item < 0 || item > 0xff) return 0;
+  bool dungeon_item = item == 0x24 || item == 0x25 || item == 0x32 || item == 0x33;
+  if (dungeon_item && g_ram[0x40c] == 0xff) return -1;   // cur_palace_index_x2: not in a palace
+  if (g_give_wr - g_give_rd >= 16) return 0;
+  g_give_ring[g_give_wr % 16] = item;
+  g_give_wr++;
+  return 1;
+}
+
+// Items asked for that Link hasn't received yet (he gets them once he's
+// standing normally in a dungeon or on the overworld).
+bool SS_GivePending(void) {
+  return g_give_wr != g_give_rd || (g_emu_standalone && EmuStandalone_PendingCalls() > 0);
+}
+
+static void SS_RunAssists(int equip_slot) {
+  if (!SS_AssistRom()) {
+    g_give_rd = g_give_wr;
+    g_assist_actions = 0;
+    return;
+  }
+  while (g_give_rd != g_give_wr) {
+    // item_receipt_method = 0: held up over Link's head, as from an NPC
+    EmuCall c = { kRandoLinkReceiveItem, 0, (uint8)g_give_ring[g_give_rd % 16], kEmuGate_LinkIdle, 1,
+                  { 0x2e9 }, { 0 } };
+    if (!EmuStandalone_QueueCall(&c)) break;
+    g_give_rd++;
+  }
+  if (equip_slot >= 1 && equip_slot <= 20) {
+    // what the randomizer's quickswap does: set the item, flag a HUD update
+    // ($7EBE00) and redraw the item box
+    EmuCall c = { kRandoHudRefreshIcon, 0, 0, kEmuGate_Gameplay, 2, { 0x202, 0xbe00 }, { (uint8)equip_slot, 1 } };
+    EmuStandalone_QueueCall(&c);
+  }
+
+  uint32 actions = g_assist_actions;
+  g_assist_actions &= ~actions;
+  if (actions & (1u << kAction_RefillHearts)) g_ram[0xf372] = g_ram[0xf36c];   // HeartsFiller = max health
+  if (actions & (1u << kAction_RefillMagic)) g_ram[0xf373] = 0x80;            // MagicFiller
+  if (actions & (1u << kAction_RefillBombs)) g_ram[0xf375] = g_ram[0xf370] ? g_ram[0xf370] : 10;
+  if (actions & (1u << kAction_RefillArrows)) g_ram[0xf376] = g_ram[0xf371] ? g_ram[0xf371] : 30;
+  if (actions & (1u << kAction_AddRupees)) {
+    int r = (g_ram[0xf360] | g_ram[0xf361] << 8) + 300;   // CurrentRupees; the HUD counts up
+    if (r > 999) r = 999;
+    g_ram[0xf360] = (uint8)r;
+    g_ram[0xf361] = (uint8)(r >> 8);
+  }
+  if (actions & (1u << kAction_MapsAndCompasses)) {
+    g_ram[0xf364] |= 0xfc; g_ram[0xf365] = 0xff;   // CompassField: every dungeon
+    g_ram[0xf368] |= 0xfc; g_ram[0xf369] = 0xff;   // MapField
+    g_ram[0xbe00] = 1;                              // UpdateHUDFlag
+  }
+
+  // infinite magic/bombs/arrows: the randomizer's flags at $7F50CA/C9/C8;
+  // written when switched, so the seed's own escape assist keeps working
+  static const uint32 kInfiniteFlag[kAssist_Count] = { 0, 0x150ca, 0x150c9, 0x150c8 };
+  for (int i = kAssist_InfMagic; i < kAssist_Count; i++) {
+    uint8 on = g_assist_on[i];
+    if (on || g_assist_applied[i]) g_ram[kInfiniteFlag[i]] = on;
+    g_assist_applied[i] = on;
+  }
+  // infinite hearts: top health back up in play (not once Link is down)
+  uint8 module = g_ram[0x10];
+  if (g_assist_on[kAssist_InfHearts] && (module == 0x07 || module == 0x09 || module == 0x0b) &&
+      g_ram[0xf36d] != 0 && g_ram[0xf36d] < g_ram[0xf36c])
+    g_ram[0xf36d] = g_ram[0xf36c];
+}
+
 // Called from the main loop right before ZeldaRunFrame (game thread).
 void SecondScreen_RunFrameHook(void) {
   // Track where Link last stood on the real overworld (for SS_GetIndoorExit).
@@ -720,8 +841,10 @@ void SecondScreen_RunFrameHook(void) {
     // in VRAM by the emulator) and the randomizer's own settings work.
     g_pending_widescreen = -1;
     g_pending_features_on = g_pending_features_off = 0;
+    int equip = g_pending_equip_slot;
     g_pending_equip_slot = g_pending_assign_x_slot = 0;
     g_ss_hud_refresh = false;
+    SS_RunAssists(equip);
     int hide = g_pending_hide_hud;
     if (hide >= 0) {
       g_pending_hide_hud = -1;

@@ -246,6 +246,100 @@ uint8 *EmuStandalone_GetRom(size_t *size) {
   return g_es->cart->rom;
 }
 
+// ---- calling the game's own routines ----
+// The main loop of ALttP (and every seed built on the Japanese 1.0 ROM)
+// spins at $00:8034 (LDA $12 : BEQ -) between frames, after the frame's game
+// logic. A queued call starts there: the registers are saved, a return
+// address pointing back at the spin is pushed (as a JSL would), and the CPU
+// jumps to the routine. When its RTL lands back on the spin with the stack
+// where it was, the registers are restored and the main loop carries on as
+// if nothing happened. NMIs that come in meanwhile are handled normally.
+enum { kCallQueueSize = 8, kWaitLoopPc = 0x8034 };
+
+static EmuCall g_call_queue[kCallQueueSize];
+static int g_call_count;
+static bool g_call_active, g_call_supported;
+static uint8 g_call_regs[64];  // Cpu fields a .. e
+static uint16 g_call_sp;
+static uint8 g_call_k;
+
+static size_t Es_CpuRegsSize(void) {
+  return offsetof(Cpu, irqWanted) - offsetof(Cpu, a);
+}
+
+bool EmuStandalone_QueueCall(const EmuCall *call) {
+  if (!g_call_supported || g_call_count >= kCallQueueSize || call->nwrites > 3)
+    return false;
+  g_call_queue[g_call_count++] = *call;
+  return true;
+}
+
+int EmuStandalone_PendingCalls(void) {
+  return g_call_count + (g_call_active ? 1 : 0);
+}
+
+static void Es_ResetCalls(void) {
+  g_call_count = 0;
+  g_call_active = false;
+  // only ROMs with the 1.0 main loop at the expected spot
+  size_t size;
+  const uint8 *rom = EmuStandalone_GetRom(&size);
+  g_call_supported = size >= 0x8000 && rom[0x34] == 0xa5 && rom[0x35] == 0x12 &&
+                     rom[0x36] == 0xf0 && rom[0x37] == 0xfc;
+}
+
+static bool Es_CallGateOpen(uint8 gate) {
+  const uint8 *r = g_es->ram;
+  uint8 module = r[0x10];
+  if (!(module == 0x07 || module == 0x09 || module == 0x0b) || r[0x11] != 0)
+    return false;
+  // ground state ($5D), no knockback ($4D), not at a pit ($5B), not frozen ($02E4)
+  if (gate == kEmuGate_LinkIdle && (r[0x5d] || r[0x4d] || r[0x5b] || r[0x2e4]))
+    return false;
+  return true;
+}
+
+static void Es_Push(Cpu *c, uint8 v) {
+  snes_write(g_es, c->sp, v);
+  c->sp--;
+}
+
+static void Es_MaybeStartCall(void) {
+  Cpu *c = g_es->cpu;
+  if (g_call_active || !g_call_count || c->pc != kWaitLoopPc || (c->k & 0x7f) || c->e)
+    return;
+  EmuCall call = g_call_queue[0];
+  if (!Es_CallGateOpen(call.gate))
+    return;
+  memmove(g_call_queue, g_call_queue + 1, --g_call_count * sizeof(EmuCall));
+  memcpy(g_call_regs, &c->a, Es_CpuRegsSize());
+  g_call_sp = c->sp;
+  g_call_k = c->k;
+  for (int i = 0; i < call.nwrites; i++)
+    g_es->ram[call.wram_addr[i] & 0x1ffff] = call.wram_val[i];
+  Es_Push(c, c->k);                       // RTL returns to k:8034
+  Es_Push(c, (kWaitLoopPc - 1) >> 8);
+  Es_Push(c, (kWaitLoopPc - 1) & 0xff);
+  c->mf = c->xf = true;
+  c->d = false;
+  c->a = 0;
+  c->x = call.x;
+  c->y = call.y;
+  c->dp = 0;
+  c->db = g_call_k;
+  c->k = (uint8)(call.routine >> 16);
+  c->pc = (uint16)call.routine;
+  g_call_active = true;
+}
+
+static void Es_MaybeEndCall(void) {
+  Cpu *c = g_es->cpu;
+  if (g_call_active && c->pc == kWaitLoopPc && c->k == g_call_k && c->sp == g_call_sp) {
+    memcpy(&c->a, g_call_regs, Es_CpuRegsSize());
+    g_call_active = false;
+  }
+}
+
 // Hide the HUD the way zelda3 does (nmi.c): overwrite its 165 tilemap words
 // in VRAM with a blank tile, right before the frame is drawn, so the copy
 // the game uploads in vblank never shows. Only in normal play (dungeon,
@@ -311,6 +405,7 @@ bool EmuStandalone_Init(uint8 *ram, const uint8 *rom, size_t rom_size) {
   g_es_fifo_rd = 0;
   g_es_hud_blanked = false;
   Msu_Reset();
+  Es_ResetCalls();
   g_emu_standalone = true;
   return true;
 }
@@ -330,6 +425,7 @@ void EmuStandalone_Reset(void) {
   g_es_vpos = 0;
   g_es_hud_blanked = false;
   Msu_Reset();
+  Es_ResetCalls();
 }
 
 // ---- scheduler ----
@@ -361,7 +457,11 @@ static void Es_Step(void) {
   }
   s->cpuCyclesLeft = 0;
   s->cpuMemOps = 0;
+  if (g_call_count)
+    Es_MaybeStartCall();
   int cycles = cpu_runOpcode(s->cpu);
+  if (g_call_active)
+    Es_MaybeEndCall();
   // memory accesses already added their own timing; internal cycles are 6
   int master = s->cpuCyclesLeft + (cycles > s->cpuMemOps ? (cycles - s->cpuMemOps) * 6 : 0);
   Es_Advance(master < 2 ? 2 : master);
@@ -669,6 +769,7 @@ bool EmuStandalone_LoadState(const uint8 *src, size_t size) {
   // the restored VRAM may or may not hold the HUD: blank it again, or (with
   // the HUD shown) have the game upload it again
   g_es_hud_blanked = true;
+  Es_ResetCalls();   // a call in flight belonged to the old state
   Msu_Close();
   if (has_msu) {
     Es_SaveLoadMsu(&Es_Load, &st);

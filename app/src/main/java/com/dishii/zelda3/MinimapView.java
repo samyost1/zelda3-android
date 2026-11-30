@@ -147,7 +147,8 @@ public class MinimapView extends View {
     // rows 0-11 fixed, 12 = CHANGE ROM, then the feature toggles
     private static final int ROW_CHANGE_ROM = 12, ROW_NEW_SEED = 13, ROW_SPOILER = 14, ROW_FEAT0 = 15;
     // randomizer settings, only listed while a seed runs (ids = GameState.RANDO_*)
-    private static final int ROW_RANDO0 = ROW_FEAT0 + FEAT_MASKS.length, ROW_COUNT = ROW_RANDO0 + 5;
+    private static final int ROW_RANDO0 = ROW_FEAT0 + FEAT_MASKS.length, ROW_ASSISTS = ROW_RANDO0 + 5,
+            ROW_COUNT = ROW_ASSISTS + 1;
     private static final String[] RANDO_LABELS = {
         "QUICKSWAP", "LOW HP BEEP", "HEART COLOR", "MENU SPEED", "REDUCE FLASHING",
     };
@@ -156,6 +157,57 @@ public class MinimapView extends View {
         {"RED", "BLUE", "GREEN", "YELLOW"}, {"NORMAL", "FAST", "INSTANT", "SLOW"}, {"OFF", "ON"},
     };
     private boolean randoPrefsApplied;
+
+    // ASSISTS sub-screen (seeds only): helpers for players starting out.
+    // Row kinds: header, toggle (GameState.setAssist id), one-shot action
+    // (assistAction id), give (randomizer item id for giveItem).
+    private static final int A_HEAD = 0, A_TOGGLE = 1, A_ACTION = 2, A_GIVE = 3;
+    private static final class AssistRow {
+        final int kind, id;
+        final String label;
+        AssistRow(int kind, int id, String label) { this.kind = kind; this.id = id; this.label = label; }
+    }
+    // progressive sword/shield/armor/gloves/bow step up one level per gift
+    private static final AssistRow[] ASSISTS = {
+        new AssistRow(A_HEAD, 0, "ALWAYS FULL"),
+        new AssistRow(A_TOGGLE, 0, "INFINITE HEARTS"), new AssistRow(A_TOGGLE, 1, "INFINITE MAGIC"),
+        new AssistRow(A_TOGGLE, 2, "INFINITE BOMBS"), new AssistRow(A_TOGGLE, 3, "INFINITE ARROWS"),
+        new AssistRow(A_HEAD, 0, "REFILL"),
+        new AssistRow(A_ACTION, 0, "REFILL HEARTS"), new AssistRow(A_ACTION, 1, "REFILL MAGIC"),
+        new AssistRow(A_ACTION, 2, "REFILL BOMBS"), new AssistRow(A_ACTION, 3, "REFILL ARROWS"),
+        new AssistRow(A_ACTION, 4, "ADD 300 RUPEES"), new AssistRow(A_ACTION, 5, "MAPS AND COMPASSES"),
+        new AssistRow(A_HEAD, 0, "GIVE AN ITEM"),
+        new AssistRow(A_GIVE, 0x5e, "SWORD"), new AssistRow(A_GIVE, 0x5f, "SHIELD"),
+        new AssistRow(A_GIVE, 0x60, "ARMOR"), new AssistRow(A_GIVE, 0x61, "GLOVES"),
+        new AssistRow(A_GIVE, 0x64, "BOW"), new AssistRow(A_GIVE, 0x0c, "BOOMERANG"),
+        new AssistRow(A_GIVE, 0x2a, "RED BOOMERANG"), new AssistRow(A_GIVE, 0x0a, "HOOKSHOT"),
+        new AssistRow(A_GIVE, 0x29, "MUSHROOM"), new AssistRow(A_GIVE, 0x0d, "MAGIC POWDER"),
+        new AssistRow(A_GIVE, 0x07, "FIRE ROD"), new AssistRow(A_GIVE, 0x08, "ICE ROD"),
+        new AssistRow(A_GIVE, 0x0f, "BOMBOS"), new AssistRow(A_GIVE, 0x10, "ETHER"),
+        new AssistRow(A_GIVE, 0x11, "QUAKE"), new AssistRow(A_GIVE, 0x12, "LAMP"),
+        new AssistRow(A_GIVE, 0x09, "HAMMER"), new AssistRow(A_GIVE, 0x13, "SHOVEL"),
+        new AssistRow(A_GIVE, 0x4a, "FLUTE"), new AssistRow(A_GIVE, 0x21, "BUG NET"),
+        new AssistRow(A_GIVE, 0x1d, "BOOK OF MUDORA"), new AssistRow(A_GIVE, 0x16, "BOTTLE"),
+        new AssistRow(A_GIVE, 0x15, "CANE OF SOMARIA"), new AssistRow(A_GIVE, 0x18, "CANE OF BYRNA"),
+        new AssistRow(A_GIVE, 0x19, "MAGIC CAPE"), new AssistRow(A_GIVE, 0x1a, "MAGIC MIRROR"),
+        new AssistRow(A_GIVE, 0x4b, "PEGASUS BOOTS"), new AssistRow(A_GIVE, 0x1e, "FLIPPERS"),
+        new AssistRow(A_GIVE, 0x1f, "MOON PEARL"), new AssistRow(A_GIVE, 0x3e, "HEART CONTAINER"),
+        new AssistRow(A_GIVE, 0x4e, "HALF MAGIC"), new AssistRow(A_GIVE, 0x31, "10 BOMBS"),
+        new AssistRow(A_GIVE, 0x44, "10 ARROWS"),
+        new AssistRow(A_HEAD, 0, "IN A DUNGEON"),
+        new AssistRow(A_GIVE, 0x24, "SMALL KEY"), new AssistRow(A_GIVE, 0x32, "BIG KEY"),
+        new AssistRow(A_GIVE, 0x33, "MAP"), new AssistRow(A_GIVE, 0x25, "COMPASS"),
+    };
+    private boolean assistsMode, assistPrefsApplied;
+    private final RectF assistsBackR = new RectF();
+    private final RectF[] assistRowR = new RectF[ASSISTS.length];
+    private float assistsScroll, assistsMaxScroll, assistsListTop, assistsListBot;
+    private boolean assistsTouch, assistsScrolling;
+    private float assistsTouchStartY, assistsTouchLastY;
+    private int assistFlashRow = -1, assistGiveRow = -1;
+    private String assistFlashMsg;
+    private long assistFlashUntil;
+
     // the rows shown right now (row ids), rebuilt each draw; rects are per position
     private final int[] visRows = new int[ROW_COUNT];
     private int visCount;
@@ -294,6 +346,7 @@ public class MinimapView extends View {
         for (int i = 0; i < plaqueR.length; i++) plaqueR[i] = new RectF();
         for (int i = 0; i < remapRowR.length; i++) remapRowR[i] = new RectF();
         for (int i = 0; i < settingsRowR.length; i++) settingsRowR[i] = new RectF();
+        for (int i = 0; i < assistRowR.length; i++) assistRowR[i] = new RectF();
         for (int i = 0; i < STATE_SLOTS; i++) {
             stateSaveR[i] = new RectF();
             stateLoadR[i] = new RectF();
@@ -482,6 +535,18 @@ public class MinimapView extends View {
                 if (v >= 0 && v < RANDO_VALUES[id].length && randoSetting(id) >= 0)
                     GameState.setRandoSetting(id, v);
             }
+            // the always-full assists stay on across launches once switched on
+            if (assistsAvailable()) {
+                for (int id = 0; id < 4; id++)
+                    if (sp.getBoolean("assist_" + id, false)) GameState.setAssist(id, true);
+            }
+        }
+
+        // a seed has no X item (that's zelda3's ItemSwitchLR), so no X ring
+        // while one runs; the ini setting is left alone for the regular game
+        if (xRing && !nativeBroken && emulatorMode()) {
+            xRing = false;
+            armedRing = 0;
         }
 
         // the X ring only works with the ItemSwitchLR feature; if the ini has the
@@ -1024,6 +1089,10 @@ public class MinimapView extends View {
             drawSpoilerPanel(c, r);
             return;
         }
+        if (assistsMode) {
+            drawAssistsPanel(c, r);
+            return;
+        }
         drawText(c, "SETTINGS", r.centerX() - textWidth("SETTINGS", 3 * u) / 2, r.top + 18 * u, 3 * u);
 
         boolean ws = false, crt = false, hudHidden = false;
@@ -1038,9 +1107,13 @@ public class MinimapView extends View {
             feats = GameState.getFeatures();
         }
         visCount = 0;
-        for (int id = 0; id < ROW_COUNT; id++) {
+        for (int pos = 0; pos < ROW_COUNT; pos++) {
+            // listed order: the usual rows, ASSISTS, the seed's settings, the C port's tweaks
+            int id = pos < ROW_FEAT0 ? pos : pos == ROW_FEAT0 ? ROW_ASSISTS
+                    : pos <= ROW_FEAT0 + 5 ? ROW_RANDO0 + pos - ROW_FEAT0 - 1 : pos - 6;
             if (emu ? hiddenInEmu(id) : id >= ROW_RANDO0) continue;
-            if (id >= ROW_RANDO0 && randoSetting(id - ROW_RANDO0) < 0) continue;
+            if (id == ROW_ASSISTS ? !assistsAvailable()
+                    : id >= ROW_RANDO0 && randoSetting(id - ROW_RANDO0) < 0) continue;
             visRows[visCount++] = id;
         }
         int n = visCount;
@@ -1086,6 +1159,7 @@ public class MinimapView extends View {
             else if (i == ROW_CHANGE_ROM) { label = "CHANGE ROM"; v = null; }
             else if (i == ROW_NEW_SEED) { label = "NEW SEED"; v = null; }
             else if (i == ROW_SPOILER) { label = "SPOILER LOG"; v = spoilerFile().isFile() ? null : "NONE"; }
+            else if (i == ROW_ASSISTS) { label = "ASSISTS"; v = null; }
             else if (i >= ROW_RANDO0) {
                 int id = i - ROW_RANDO0;
                 label = RANDO_LABELS[id];
@@ -1140,12 +1214,134 @@ public class MinimapView extends View {
         }
     }
 
+    private boolean assistsAvailable() {
+        if (nativeBroken) return false;
+        try {
+            return GameState.assistsAvailable();
+        } catch (UnsatisfiedLinkError e) {
+            return false;
+        }
+    }
+
+    // ---------- assists (seeds) ----------
+
+    private void drawAssistsPanel(Canvas c, RectF r) {
+        drawText(c, "ASSISTS", r.centerX() - textWidth("ASSISTS", 3 * u) / 2, r.top + 18 * u, 3 * u);
+        assistsBackR.set(r.left + 20 * u, r.top + 12 * u, r.left + 110 * u, r.top + 50 * u);
+        fill.setColor(Color.rgb(28, 28, 28));
+        c.drawRoundRect(assistsBackR, 8 * u, 8 * u, fill);
+        stroke.setStrokeWidth(3 * u); stroke.setColor(COL_GOLD_DARK);
+        c.drawRoundRect(assistsBackR, 8 * u, 8 * u, stroke);
+        drawText(c, "BACK", assistsBackR.centerX() - textWidth("BACK", 2.2f * u) / 2,
+                assistsBackR.centerY() - 9 * u, 2.2f * u);
+
+        boolean pending = GameState.givePending();
+        long now = System.nanoTime();
+        if (assistGiveRow >= 0 && !pending) {
+            // the queued item reached Link
+            assistFlashRow = assistGiveRow;
+            assistFlashMsg = "GIVEN";
+            assistFlashUntil = now + 1_500_000_000L;
+            assistGiveRow = -1;
+        }
+
+        float rowH = 76 * u, headH = 52 * u, gap = 14 * u;
+        assistsListTop = r.top + 62 * u;
+        assistsListBot = r.bottom - 16 * u;
+        float total = 0;
+        for (AssistRow a : ASSISTS) total += (a.kind == A_HEAD ? headH : rowH) + gap;
+        assistsMaxScroll = Math.max(0, total - gap - (assistsListBot - assistsListTop));
+        assistsScroll = clamp(assistsScroll, 0, assistsMaxScroll);
+
+        c.save();
+        c.clipRect(r.left + 12 * u, assistsListTop, r.right - 12 * u, assistsListBot);
+        float y = assistsListTop - assistsScroll;
+        for (int k = 0; k < ASSISTS.length; k++) {
+            AssistRow a = ASSISTS[k];
+            float h = a.kind == A_HEAD ? headH : rowH;
+            RectF row = assistRowR[k];
+            row.set(r.left + 28 * u, y, r.right - 28 * u, y + h);
+            y += h + gap;
+            if (row.bottom < assistsListTop || row.top > assistsListBot) continue;
+            if (a.kind == A_HEAD) {
+                // a section title: gold underline, no box
+                drawText(c, a.label, row.left + 6 * u, row.bottom - 34 * u, 2.4f * u);
+                fill.setColor(COL_GOLD_DARK);
+                c.drawRect(row.left, row.bottom - 6 * u, row.right, row.bottom - 3 * u, fill);
+                continue;
+            }
+            fill.setColor(Color.rgb(28, 28, 28));
+            c.drawRoundRect(row, 8 * u, 8 * u, fill);
+            stroke.setStrokeWidth(3 * u); stroke.setColor(COL_GOLD_DARK);
+            c.drawRoundRect(row, 8 * u, 8 * u, stroke);
+            String v;
+            if (k == assistFlashRow && now < assistFlashUntil) v = assistFlashMsg;
+            else if (a.kind == A_TOGGLE) v = GameState.getAssist(a.id) ? "ON" : "OFF";
+            else if (a.kind == A_ACTION) v = "GO";
+            else v = (k == assistGiveRow && pending) ? "WAIT" : "GIVE";
+            float ty = row.centerY() - 12 * u;
+            drawText(c, a.label, row.left + 22 * u, ty, 3 * u);
+            drawText(c, v, row.right - 22 * u - textWidth(v, 3 * u), ty, 3 * u);
+        }
+        c.restore();
+
+        if (assistsMaxScroll > 0) {
+            float span = assistsListBot - assistsListTop;
+            float thumbH = Math.max(40 * u, span * span / (span + assistsMaxScroll));
+            float thumbY = assistsListTop + (span - thumbH) * (assistsScroll / assistsMaxScroll);
+            fill.setColor(Color.rgb(28, 28, 28));
+            dst.set(r.right - 20 * u, assistsListTop, r.right - 14 * u, assistsListBot);
+            c.drawRoundRect(dst, 3 * u, 3 * u, fill);
+            fill.setColor(COL_GOLD_DARK);
+            dst.set(r.right - 20 * u, thumbY, r.right - 14 * u, thumbY + thumbH);
+            c.drawRoundRect(dst, 3 * u, 3 * u, fill);
+        }
+    }
+
+    private void assistFlash(int row, String msg) {
+        assistFlashRow = row;
+        assistFlashMsg = msg;
+        assistFlashUntil = System.nanoTime() + 1_500_000_000L;
+    }
+
+    private void assistsTap(float x, float y) {
+        if (nativeBroken || y < assistsListTop || y > assistsListBot) return;
+        for (int k = 0; k < ASSISTS.length; k++) {
+            AssistRow a = ASSISTS[k];
+            if (a.kind == A_HEAD || !assistRowR[k].contains(x, y)) continue;
+            if (a.kind == A_TOGGLE) {
+                boolean on = !GameState.getAssist(a.id);
+                GameState.setAssist(a.id, on);
+                getContext().getSharedPreferences("secondscreen", 0)
+                        .edit().putBoolean("assist_" + a.id, on).apply();
+            } else if (a.kind == A_ACTION) {
+                GameState.assistAction(a.id);
+                assistFlash(k, "DONE");
+            } else {
+                // handed over once Link stands normally in a dungeon or outside
+                int res = GameState.giveItem(a.id);
+                if (res > 0) {
+                    assistGiveRow = k;
+                    assistFlashRow = -1;
+                } else {
+                    assistFlash(k, res < 0 ? "IN DUNGEONS" : "NOT NOW");
+                }
+            }
+            return;
+        }
+    }
+
     // A tap on the settings list (from onTouchEvent, once it's known not to be a drag).
     private void settingsTap(float x, float y) {
         if (nativeBroken || y < settingsListTop || y > settingsListBot) return;
         for (int k = 0; k < visCount; k++) {
             if (!settingsRowR[k].contains(x, y)) continue;
             int i = visRows[k];
+            if (i == ROW_ASSISTS) {
+                assistsMode = true;
+                assistsScroll = 0;
+                return;
+            }
             if (i >= ROW_RANDO0) {
                 // cycle the seed's setting; it's live at once and kept for
                 // the next launch (a newly generated seed starts from its own)
@@ -2233,6 +2429,18 @@ public class MinimapView extends View {
                     statesTouch = false;
                 }
             }
+            if (assistsTouch) {
+                if (action == MotionEvent.ACTION_MOVE) {
+                    if (Math.abs(y - assistsTouchStartY) > 18 * u) assistsScrolling = true;
+                    if (assistsScrolling)
+                        assistsScroll = clamp(assistsScroll + (assistsTouchLastY - y), 0, assistsMaxScroll);
+                    assistsTouchLastY = y;
+                } else {
+                    if (action == MotionEvent.ACTION_UP && !assistsScrolling && assistsMode)
+                        assistsTap(x, y);
+                    assistsTouch = false;
+                }
+            }
             if (spoilerTouch) {
                 if (spoilerVelocity != null) spoilerVelocity.addMovement(ev);
                 if (action == MotionEvent.ACTION_MOVE) {
@@ -2264,7 +2472,7 @@ public class MinimapView extends View {
                     settingsTouchLastY = y;
                 } else {
                     if (action == MotionEvent.ACTION_UP && !settingsScrolling
-                            && tab == TAB_SETTINGS && !remapMode && !statesMode && !spoilerMode)
+                            && tab == TAB_SETTINGS && !remapMode && !statesMode && !spoilerMode && !assistsMode)
                         settingsTap(x, y);
                     settingsTouch = false;
                 }
@@ -2299,6 +2507,16 @@ public class MinimapView extends View {
         }
 
         if (tab == TAB_SETTINGS) {
+            if (assistsMode) {
+                if (assistsBackR.contains(x, y)) { leaveSubPanel(); return true; }
+                if (mapAreaR.contains(x, y)) {
+                    // taps and drag-scrolling in the list are resolved on MOVE/UP
+                    assistsTouch = true;
+                    assistsScrolling = false;
+                    assistsTouchStartY = assistsTouchLastY = y;
+                }
+                return true;
+            }
             if (spoilerMode) {
                 if (spoilerBackR.contains(x, y)) { leaveSubPanel(); return true; }
                 if (mapAreaR.contains(x, y)) {
@@ -2426,6 +2644,8 @@ public class MinimapView extends View {
         spoilerTouch = false;
         spoilerFling = 0;
         spoilerRaw = null;
+        assistsMode = false;
+        assistsTouch = false;
         armedRing = 0;   // leaving/changing tabs cancels a pending assignment
     }
 

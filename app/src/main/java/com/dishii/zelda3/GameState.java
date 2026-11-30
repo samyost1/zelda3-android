@@ -74,6 +74,18 @@ public class GameState {
     public static native int getRandoSetting(int id);
     public static native void setRandoSetting(int id, int value);
 
+    // Assists for seeds (emulation mode): see second_screen.c. Toggles 0-3 are
+    // infinite hearts/magic/bombs/arrows; actions 0-5 refill hearts/magic/
+    // bombs/arrows, add 300 rupees, all maps and compasses. giveItem takes a
+    // randomizer item id and returns 1 queued, -1 dungeon item outside a
+    // dungeon, 0 not possible.
+    public static native boolean assistsAvailable();
+    public static native void setAssist(int id, boolean on);
+    public static native boolean getAssist(int id);
+    public static native void assistAction(int action);
+    public static native int giveItem(int item);
+    public static native boolean givePending();
+
     /** Fills out (12 ints) with the button bound to each joypad command, -1 = unbound.
      *  Command order: Up, Down, Left, Right, Select, Start, A, B, X, Y, L, R. */
     public static native void getGamepadControls(int[] out);

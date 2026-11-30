@@ -54,6 +54,24 @@ void EmuStandalone_SetHideHud(bool hide);
 // The loaded cartridge ROM (randomizer settings like quickswap live in it).
 uint8 *EmuStandalone_GetRom(size_t *size);
 
+// Run one of the game's own long subroutines (JSL/RTL) the way the game
+// would: at the main loop's wait-for-vblank, once the gate allows it, with
+// 8-bit registers, X/Y as given and a few WRAM bytes set first. Every CPU
+// register is put back when it returns. Used to hand over items and refresh
+// the HUD icon.
+enum {
+  kEmuGate_Gameplay = 1,   // dungeon/overworld, no menu or transition running
+  kEmuGate_LinkIdle = 2,   // ... and Link standing normally
+};
+typedef struct EmuCall {
+  uint32 routine;          // 24-bit address
+  uint8 x, y, gate, nwrites;
+  uint32 wram_addr[3];     // offsets into WRAM (0-0x1ffff)
+  uint8 wram_val[3];
+} EmuCall;
+bool EmuStandalone_QueueCall(const EmuCall *call);
+int EmuStandalone_PendingCalls(void);
+
 size_t EmuStandalone_StateSize(void);
 void EmuStandalone_SaveState(uint8 *dst);
 bool EmuStandalone_LoadState(const uint8 *src, size_t size);
