@@ -146,7 +146,20 @@ public class MinimapView extends View {
     private final RectF tabSettingsR = new RectF(), remapBackR = new RectF();
     // rows 0-11 fixed, 12 = CHANGE ROM, then the feature toggles
     private static final int ROW_CHANGE_ROM = 12, ROW_NEW_SEED = 13, ROW_SPOILER = 14, ROW_FEAT0 = 15;
-    private final RectF[] settingsRowR = new RectF[ROW_FEAT0 + FEAT_MASKS.length];
+    // randomizer settings, only listed while a seed runs (ids = GameState.RANDO_*)
+    private static final int ROW_RANDO0 = ROW_FEAT0 + FEAT_MASKS.length, ROW_COUNT = ROW_RANDO0 + 5;
+    private static final String[] RANDO_LABELS = {
+        "QUICKSWAP", "LOW HP BEEP", "HEART COLOR", "MENU SPEED", "REDUCE FLASHING",
+    };
+    private static final String[][] RANDO_VALUES = {
+        {"OFF", "ON"}, {"NORMAL", "HALF", "QUARTER", "DOUBLE", "OFF"},
+        {"RED", "BLUE", "GREEN", "YELLOW"}, {"NORMAL", "FAST", "INSTANT", "SLOW"}, {"OFF", "ON"},
+    };
+    private boolean randoPrefsApplied;
+    // the rows shown right now (row ids), rebuilt each draw; rects are per position
+    private final int[] visRows = new int[ROW_COUNT];
+    private int visCount;
+    private final RectF[] settingsRowR = new RectF[ROW_COUNT];
     private final RectF[] remapRowR = new RectF[12];
     private final RectF mapAreaR = new RectF(), yRingR = new RectF(), xRingR = new RectF();
 
@@ -458,6 +471,17 @@ public class MinimapView extends View {
             // and the counters, so the game's own strip is redundant
             if (getContext().getSharedPreferences("secondscreen", 0).getBoolean("hideTopHud", true))
                 GameState.setHudHidden(true);
+        }
+
+        // re-apply randomizer settings changed here before, once the seed runs
+        if (!randoPrefsApplied && !nativeBroken && emulatorMode()) {
+            randoPrefsApplied = true;
+            android.content.SharedPreferences sp = getContext().getSharedPreferences("secondscreen", 0);
+            for (int id = 0; id < RANDO_LABELS.length; id++) {
+                int v = sp.getInt("rando_" + id, -1);
+                if (v >= 0 && v < RANDO_VALUES[id].length && randoSetting(id) >= 0)
+                    GameState.setRandoSetting(id, v);
+            }
         }
 
         // the X ring only works with the ItemSwitchLR feature; if the ini has the
@@ -1003,7 +1027,8 @@ public class MinimapView extends View {
         drawText(c, "SETTINGS", r.centerX() - textWidth("SETTINGS", 3 * u) / 2, r.top + 18 * u, 3 * u);
 
         boolean ws = false, crt = false, hudHidden = false;
-        // A randomizer runs on the SNES core: the C port's own options don't apply.
+        // A randomizer runs on the SNES core: the C port's own options don't
+        // apply and are left out; the seed's own settings are listed instead.
         boolean emu = emulatorMode();
         int feats = 0;
         if (!nativeBroken) {
@@ -1012,7 +1037,13 @@ public class MinimapView extends View {
             hudHidden = GameState.isHudHidden();
             feats = GameState.getFeatures();
         }
-        int n = settingsRowR.length;
+        visCount = 0;
+        for (int id = 0; id < ROW_COUNT; id++) {
+            if (emu ? hiddenInEmu(id) : id >= ROW_RANDO0) continue;
+            if (id >= ROW_RANDO0 && randoSetting(id - ROW_RANDO0) < 0) continue;
+            visRows[visCount++] = id;
+        }
+        int n = visCount;
         float rowH = 76 * u, gap = 18 * u;
         settingsListTop = r.top + 56 * u;
         settingsListBot = r.bottom - 16 * u;
@@ -1022,9 +1053,10 @@ public class MinimapView extends View {
         c.save();
         c.clipRect(r.left + 12 * u, settingsListTop, r.right - 12 * u, settingsListBot);
         float y0 = settingsListTop - settingsScroll;
-        for (int i = 0; i < n; i++) {
-            RectF row = settingsRowR[i];
-            row.set(r.left + 28 * u, y0 + i * (rowH + gap), r.right - 28 * u, y0 + i * (rowH + gap) + rowH);
+        for (int k = 0; k < n; k++) {
+            int i = visRows[k];
+            RectF row = settingsRowR[k];
+            row.set(r.left + 28 * u, y0 + k * (rowH + gap), r.right - 28 * u, y0 + k * (rowH + gap) + rowH);
             if (row.bottom < settingsListTop || row.top > settingsListBot) continue;
             fill.setColor(Color.rgb(28, 28, 28));
             c.drawRoundRect(row, 8 * u, 8 * u, fill);
@@ -1054,12 +1086,17 @@ public class MinimapView extends View {
             else if (i == ROW_CHANGE_ROM) { label = "CHANGE ROM"; v = null; }
             else if (i == ROW_NEW_SEED) { label = "NEW SEED"; v = null; }
             else if (i == ROW_SPOILER) { label = "SPOILER LOG"; v = spoilerFile().isFile() ? null : "NONE"; }
+            else if (i >= ROW_RANDO0) {
+                int id = i - ROW_RANDO0;
+                label = RANDO_LABELS[id];
+                int s = randoSetting(id);
+                v = RANDO_VALUES[id][Math.max(0, Math.min(s, RANDO_VALUES[id].length - 1))];
+            }
             else {
                 int f = i - ROW_FEAT0;
                 label = FEAT_LABELS[f];
                 v = (((feats & FEAT_MASKS[f]) != 0) ^ FEAT_INVERT[f]) ? "ON" : "OFF";
             }
-            if (emu && emuOnlyRow(i)) v = "N A";  // the pixel font has no slash
             drawText(c, label, row.left + 22 * u, ty, 3 * u);
             if (v == null) {
                 // chevron for the remap sub-screen
@@ -1087,18 +1124,39 @@ public class MinimapView extends View {
         }
     }
 
-    // Rows for options of the C port (widescreen, its HUD, the X item, MSU-1,
-    // the [Features] tweaks) that do nothing while a real ROM is emulated.
-    private static boolean emuOnlyRow(int i) {
-        return i == 5 || i == 8 || i == 9 || i == 11 || i >= ROW_FEAT0;
+    // Rows for options of the C port (widescreen, the X item, the [Features]
+    // tweaks) that change zelda3's own game code, so they can't apply to a
+    // real ROM and aren't listed while one runs.
+    private static boolean hiddenInEmu(int i) {
+        return i == 5 || i == 9 || (i >= ROW_FEAT0 && i < ROW_RANDO0);
+    }
+
+    private int randoSetting(int id) {
+        if (nativeBroken) return -1;
+        try {
+            return GameState.getRandoSetting(id);
+        } catch (UnsatisfiedLinkError e) {
+            return -1;
+        }
     }
 
     // A tap on the settings list (from onTouchEvent, once it's known not to be a drag).
     private void settingsTap(float x, float y) {
         if (nativeBroken || y < settingsListTop || y > settingsListBot) return;
-        for (int i = 0; i < settingsRowR.length; i++) {
-            if (!settingsRowR[i].contains(x, y)) continue;
-            if (emuOnlyRow(i) && emulatorMode()) return;
+        for (int k = 0; k < visCount; k++) {
+            if (!settingsRowR[k].contains(x, y)) continue;
+            int i = visRows[k];
+            if (i >= ROW_RANDO0) {
+                // cycle the seed's setting; it's live at once and kept for
+                // the next launch (a newly generated seed starts from its own)
+                int id = i - ROW_RANDO0, cur = randoSetting(id);
+                if (cur < 0) return;
+                int next = (cur + 1) % RANDO_VALUES[id].length;
+                GameState.setRandoSetting(id, next);
+                getContext().getSharedPreferences("secondscreen", 0)
+                        .edit().putInt("rando_" + id, next).apply();
+                return;
+            }
             if (i == ROW_CHANGE_ROM) {
                 // Pick another randomizer seed, or the US ROM to go back to the
                 // C port; the setup screen restarts the app once it's done.
@@ -1185,7 +1243,9 @@ public class MinimapView extends View {
                 // and switching it off mid-track would leave the current .pcm
                 // playing over a paused SPC - so this waits for a restart too
                 msuOn = !msuOn;
-                updateIni("[Sound]", "EnableMSU", msuOn ? msuOnValue : "false");
+                // seeds play .pcm packs only, so "opuz" wouldn't switch them on
+                updateIni("[Sound]", "EnableMSU",
+                        msuOn ? (emulatorMode() ? "true" : msuOnValue) : "false");
             } else {
                 int f = i - ROW_FEAT0;
                 boolean on = (GameState.getFeatures() & FEAT_MASKS[f]) == 0;
@@ -1656,8 +1716,10 @@ public class MinimapView extends View {
         String prefix = isDir ? "" : f.getName();
         String[] names = dir == null ? null : dir.list();
         if (names == null) return false;
+        // a randomizer seed plays standard MSU-1 .pcm tracks only
+        boolean pcmOnly = emulatorMode();
         for (String n : names) {
-            if (n.startsWith(prefix) && (n.endsWith(".pcm") || n.endsWith(".opuz")))
+            if (n.startsWith(prefix) && (n.endsWith(".pcm") || (!pcmOnly && n.endsWith(".opuz"))))
                 return true;
         }
         return false;

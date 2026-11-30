@@ -650,6 +650,11 @@ public class SeedActivity extends Activity {
             setStatus("Couldn't save the seed: " + e.getMessage(), true);
             return;
         }
+        // The bottom screen re-applies randomizer settings changed there
+        // (quickswap, heart color...); a new seed keeps the look picked here.
+        SharedPreferences.Editor ss = getSharedPreferences("secondscreen", MODE_PRIVATE).edit();
+        for (int id = 0; id < 5; id++) ss.remove("rando_" + id);
+        ss.commit();
         // The game (if running) can't switch ROMs in place, so start over in a
         // fresh process; SetupActivity then boots straight into the new seed.
         Intent restart = Intent.makeRestartActivityTask(new ComponentName(this, SetupActivity.class));

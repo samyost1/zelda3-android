@@ -60,6 +60,230 @@ static uint32 g_es_fifo_wr;      // samples written (wraps)
 static uint64 g_es_fifo_rd;      // read position, 32.32 fixed point samples
 static int16 g_es_last_l, g_es_last_r;
 
+static bool g_es_hide_hud, g_es_hud_blanked;
+
+// ---- MSU-1 ----
+// The randomizer's MSU-1 support (msu.asm in z3randomizer) only uses the
+// audio half of the chip: the "S-MSU1" id at $2002, status at $2000, track
+// select ($2004/$2005), volume ($2006) and play/repeat/resume ($2007).
+// Tracks are standard MSU-1 .pcm files: "MSU1", a 32-bit loop point in
+// samples, then 44.1 kHz 16-bit stereo. A track loads instantly here, so the
+// busy bits never show. Everything runs under the frontend's audio lock (the
+// frame loop and the audio callback both hold it).
+extern uint8_t (*g_snes_io2000_read)(uint16_t adr);
+extern void (*g_snes_io2000_write)(uint16_t adr, uint8_t val);
+
+enum { kMsuBufFrames = 2048 };
+
+typedef struct EsMsu {
+  char prefix[512];
+  int volume_percent, out_rate;
+  FILE *f;
+  uint16 track, track_latch;
+  bool playing, repeat, missing;
+  uint8 volume;
+  int mix_volume;               // ramps toward volume * volume_percent
+  uint32 loop, total;           // in samples
+  uint32 pos;                   // next sample to play
+  uint32 frac;                  // 16.16 resampling phase
+  uint16 resume_track;          // position kept by a stop with the resume bit
+  uint32 resume_pos;
+  uint32 buf_start, buf_len;    // samples cached in buf
+  int16 buf[kMsuBufFrames * 2];
+} EsMsu;
+
+static EsMsu g_msu;
+
+static void Msu_Close(void) {
+  if (g_msu.f)
+    fclose(g_msu.f);
+  g_msu.f = NULL;
+  g_msu.buf_len = 0;
+  g_msu.playing = false;
+}
+
+static void Msu_Reset(void) {
+  Msu_Close();
+  g_msu.track = g_msu.track_latch = 0;
+  g_msu.repeat = g_msu.missing = false;
+  g_msu.volume = 0;
+  g_msu.mix_volume = 0;
+  g_msu.resume_track = 0xffff;
+  g_msu.resume_pos = 0;
+}
+
+static void Msu_LoadTrack(uint16 track, uint32 start) {
+  Msu_Close();
+  g_msu.track = track;
+  g_msu.repeat = false;
+  g_msu.missing = true;
+  char path[600];
+  snprintf(path, sizeof(path), "%s%u.pcm", g_msu.prefix, (unsigned)track);
+  FILE *f = fopen(path, "rb");
+  if (!f)
+    return;
+  uint8 hdr[8];
+  if (fread(hdr, 1, 8, f) != 8 || memcmp(hdr, "MSU1", 4) != 0) {
+    fclose(f);
+    return;
+  }
+  fseek(f, 0, SEEK_END);
+  long size = ftell(f);
+  g_msu.f = f;
+  g_msu.total = size > 8 ? (uint32)((size - 8) / 4) : 0;
+  g_msu.loop = hdr[4] | hdr[5] << 8 | hdr[6] << 16 | (uint32)hdr[7] << 24;
+  if (g_msu.loop >= g_msu.total)
+    g_msu.loop = 0;
+  g_msu.pos = start < g_msu.total ? start : 0;
+  g_msu.frac = 0;
+  g_msu.missing = false;
+}
+
+static uint8_t Msu_Read(uint16_t adr) {
+  static const char kId[] = "S-MSU1";
+  if (adr == 0x2000)  // revision 2: has the resume bit
+    return (g_msu.repeat ? 0x20 : 0) | (g_msu.playing ? 0x10 : 0) | (g_msu.missing ? 0x08 : 0) | 2;
+  if (adr == 0x2001)
+    return 0;  // data port: seeds don't use a data file
+  return (uint8_t)kId[adr - 0x2002];
+}
+
+static void Msu_Write(uint16_t adr, uint8_t val) {
+  switch (adr) {
+  case 0x2004:
+    g_msu.track_latch = val;
+    break;
+  case 0x2005: {
+    uint16 track = g_msu.track_latch | val << 8;
+    uint32 start = 0;
+    if (track == g_msu.resume_track) {  // pick up where "resume" left it
+      start = g_msu.resume_pos;
+      g_msu.resume_track = 0xffff;
+    }
+    Msu_LoadTrack(track, start);
+    break;
+  }
+  case 0x2006:
+    g_msu.volume = val;
+    break;
+  case 0x2007:
+    if (g_msu.missing || !g_msu.f)
+      break;
+    g_msu.playing = val & 1;
+    g_msu.repeat = (val & 2) != 0;
+    if (!g_msu.playing && (val & 4)) {
+      g_msu.resume_track = g_msu.track;
+      g_msu.resume_pos = g_msu.pos;
+    }
+    break;
+  }  // $2000-$2003 seek the data port
+}
+
+static int16 Msu_Clamp(int v) {
+  return (int16)(v < -32768 ? -32768 : v > 32767 ? 32767 : v);
+}
+
+// Mix the playing track into the device-rate output block.
+static void Msu_Mix(int16 *out, int samples, int channels) {
+  if (!g_msu.playing || !g_msu.f || g_msu.out_rate <= 0)
+    return;
+  uint32 step = (uint32)(44100.0 * 65536.0 / g_msu.out_rate);
+  int target = g_msu.volume * g_msu.volume_percent;   // full scale 255 * 100
+  for (int i = 0; i < samples; i++) {
+    if (g_msu.pos >= g_msu.total) {
+      if (!g_msu.repeat || g_msu.total == 0) {
+        g_msu.playing = false;
+        break;
+      }
+      g_msu.pos = g_msu.loop;
+    }
+    if (g_msu.pos < g_msu.buf_start || g_msu.pos >= g_msu.buf_start + g_msu.buf_len) {
+      fseek(g_msu.f, 8 + (long)g_msu.pos * 4, SEEK_SET);
+      size_t n = fread(g_msu.buf, 4, kMsuBufFrames, g_msu.f);
+      g_msu.buf_start = g_msu.pos;
+      g_msu.buf_len = (uint32)n;
+      if (n == 0) {
+        g_msu.playing = false;
+        break;
+      }
+    }
+    // smooth the game's per-frame volume steps (fades) over the block
+    g_msu.mix_volume += (target - g_msu.mix_volume) / (samples - i);
+    const int16 *s = &g_msu.buf[(g_msu.pos - g_msu.buf_start) * 2];
+    int l = s[0] * g_msu.mix_volume / 25500, r = s[1] * g_msu.mix_volume / 25500;
+    if (channels == 2) {
+      out[i * 2] = Msu_Clamp(out[i * 2] + l);
+      out[i * 2 + 1] = Msu_Clamp(out[i * 2 + 1] + r);
+    } else {
+      out[i] = Msu_Clamp(out[i] + ((l + r) >> 1));
+    }
+    g_msu.frac += step;
+    g_msu.pos += g_msu.frac >> 16;
+    g_msu.frac &= 0xffff;
+  }
+}
+
+void EmuStandalone_SetMsu(const char *track_prefix, int volume_percent, int output_rate) {
+  Msu_Reset();
+  if (!track_prefix) {
+    g_snes_io2000_read = NULL;
+    g_snes_io2000_write = NULL;
+    return;
+  }
+  snprintf(g_msu.prefix, sizeof(g_msu.prefix), "%s", track_prefix);
+  g_msu.volume_percent = volume_percent;
+  g_msu.out_rate = output_rate;
+  g_snes_io2000_read = &Msu_Read;
+  g_snes_io2000_write = &Msu_Write;
+}
+
+void EmuStandalone_SetHideHud(bool hide) {
+  g_es_hide_hud = hide;
+}
+
+uint8 *EmuStandalone_GetRom(size_t *size) {
+  *size = g_es->cart->romSize;
+  return g_es->cart->rom;
+}
+
+// Hide the HUD the way zelda3 does (nmi.c): overwrite its 165 tilemap words
+// in VRAM with a blank tile, right before the frame is drawn, so the copy
+// the game uploads in vblank never shows. Only in normal play (dungeon,
+// overworld, special overworld): menus and the map draw their own BG3
+// content over those words. Turning it off has the game upload its HUD again.
+static void Es_HideHud(void) {
+  Snes *s = g_es;
+  uint8 module = s->ram[0x10];
+  bool gameplay = module == 0x07 || module == 0x09 || module == 0x0b;
+  if (!gameplay)
+    return;
+  if (!g_es_hide_hud) {
+    if (g_es_hud_blanked) {
+      s->ram[0x16] = 1;  // flag_update_hud_in_nmi: the NMI copies the HUD to VRAM again
+      g_es_hud_blanked = false;
+    }
+    return;
+  }
+  // a fully transparent BG3 tile (zelda3 uses 0x7f); look it up rather than
+  // trust the seed's HUD sheet to match the US one
+  Ppu *p = s->ppu;
+  uint16 base = p->bgLayer[2].tileAdr, blank = 0xffff;
+  for (int k = 0; k < 256 && blank == 0xffff; k++) {
+    int t = (k + 0x7f) & 0xff, idx = (base + t * 8) & 0x7fff;
+    if (idx > 0x8000 - 8)
+      continue;
+    const uint16 *w = &p->vram[idx];
+    if (!(w[0] | w[1] | w[2] | w[3] | w[4] | w[5] | w[6] | w[7]))
+      blank = (uint16)t;
+  }
+  if (blank == 0xffff)
+    return;
+  uint16 hud = s->ram[0x219] | s->ram[0x21a] << 8;  // word_7E0219: HUD VRAM address
+  for (int i = 0; i < 165; i++)
+    p->vram[(hud + i) & 0x7fff] = blank;
+  g_es_hud_blanked = true;
+}
+
 bool EmuStandalone_Init(uint8 *ram, const uint8 *rom, size_t rom_size) {
   g_snes_standalone = true;
   g_es = snes_init(ram);
@@ -85,6 +309,8 @@ bool EmuStandalone_Init(uint8 *ram, const uint8 *rom, size_t rom_size) {
   memset(g_es_fifo, 0, sizeof(g_es_fifo));
   g_es_fifo_wr = kAudioFifoTarget;
   g_es_fifo_rd = 0;
+  g_es_hud_blanked = false;
+  Msu_Reset();
   g_emu_standalone = true;
   return true;
 }
@@ -102,6 +328,8 @@ void EmuStandalone_Reset(void) {
   g_es->ppu->extraLeftRight = 0;
   g_es_cyc = 0;
   g_es_vpos = 0;
+  g_es_hud_blanked = false;
+  Msu_Reset();
 }
 
 // ---- scheduler ----
@@ -171,6 +399,7 @@ static void Es_RunLine(void) {
   if (v == 0) {
     s->inVblank = false;
     s->inNmi = false;
+    Es_HideHud();
     PpuBeginDrawing(s->ppu, (uint8 *)g_es_frame, kEmuScreenWidth * 4, kPpuRenderFlags_NewRenderer);
     dma_initHdma(s->dma);
     Es_Advance(s->dma->hdmaTimer);
@@ -293,6 +522,7 @@ bool EmuStandalone_RenderAudio(int16 *out, int samples, int channels) {
       out[i] = (int16)((l + r) >> 1);
     }
   }
+  Msu_Mix(out, samples, channels);
   return !underrun;
 }
 
@@ -376,25 +606,57 @@ static void Es_SaveLoad(SaveLoadFunc *func, void *ctx) {
   func(ctx, &g_es_vpos, sizeof(g_es_vpos));
 }
 
-size_t EmuStandalone_StateSize(void) {
+// The MSU-1 state follows the machine state as an optional block, so states
+// saved before it existed still load.
+static const uint32 kMsuStateMagic = 0x3155534d;  // "MSU1"
+enum { kMsuStateSize = 4 + 2 * 3 + 4 + 4 * 2 };
+
+static void Es_SaveLoadMsu(SaveLoadFunc *func, void *ctx) {
+  uint32 magic = kMsuStateMagic;
+  uint8 flags = (g_msu.playing ? 1 : 0) | (g_msu.repeat ? 2 : 0) | (g_msu.missing ? 4 : 0);
+  uint8 vol = g_msu.volume, pad[2] = { 0, 0 };
+  func(ctx, &magic, 4);
+  func(ctx, &g_msu.track, 2);
+  func(ctx, &g_msu.track_latch, 2);
+  func(ctx, &g_msu.resume_track, 2);
+  func(ctx, &flags, 1);
+  func(ctx, &vol, 1);
+  func(ctx, pad, 2);
+  func(ctx, &g_msu.pos, 4);
+  func(ctx, &g_msu.resume_pos, 4);
+  g_msu.playing = flags & 1;
+  g_msu.repeat = (flags & 2) != 0;
+  g_msu.missing = (flags & 4) != 0;
+  g_msu.volume = vol;
+}
+
+static size_t Es_MachineStateSize(void) {
   EsStream st = { 0 };
   Es_SaveLoad(&Es_Save, &st);
   return st.pos;
+}
+
+size_t EmuStandalone_StateSize(void) {
+  return Es_MachineStateSize() + kMsuStateSize;
 }
 
 void EmuStandalone_SaveState(uint8 *dst) {
   EsStream st = { 0 };
   st.p = dst;
   Es_SaveLoad(&Es_Save, &st);
+  Es_SaveLoadMsu(&Es_Save, &st);
 }
 
 bool EmuStandalone_LoadState(const uint8 *src, size_t size) {
-  if (size != EmuStandalone_StateSize() || size < 8 ||
-      memcmp(src, &kStateMagic, 4) != 0)
+  size_t base = Es_MachineStateSize();
+  bool has_msu = size == base + kMsuStateSize;
+  if ((size != base && !has_msu) || size < 8 || memcmp(src, &kStateMagic, 4) != 0)
     return false;
   uint32 ppu_size;
   memcpy(&ppu_size, src + 4, 4);
   if (ppu_size != sizeof(Ppu))
+    return false;
+  if (has_msu && memcmp(src + base, &kMsuStateMagic, 4) != 0)
     return false;
   EsStream st = { 0 };
   st.r = src;
@@ -404,5 +666,23 @@ bool EmuStandalone_LoadState(const uint8 *src, size_t size) {
   g_es->ppu->lastBrightnessMult = 0xff;
   g_es->ppu->lastMosaicModulo = 0xff;
   g_es->apu->dsp->sampleOffset = 0;
+  // the restored VRAM may or may not hold the HUD: blank it again, or (with
+  // the HUD shown) have the game upload it again
+  g_es_hud_blanked = true;
+  Msu_Close();
+  if (has_msu) {
+    Es_SaveLoadMsu(&Es_Load, &st);
+    bool playing = g_msu.playing, repeat = g_msu.repeat;
+    uint8 vol = g_msu.volume;
+    if (g_snes_io2000_read && g_msu.track && !g_msu.missing) {
+      Msu_LoadTrack(g_msu.track, g_msu.pos);  // reopen the file at the saved spot
+      g_msu.playing = playing && !g_msu.missing;
+      g_msu.repeat = repeat;
+    } else {
+      g_msu.playing = false;
+    }
+    g_msu.volume = vol;
+    g_msu.mix_volume = vol * g_msu.volume_percent;
+  }
   return !st.overflow;
 }

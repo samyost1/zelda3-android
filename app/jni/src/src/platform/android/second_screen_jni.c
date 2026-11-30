@@ -21,6 +21,7 @@ bool SS_GetIndoorExit(int *out);
 void SS_SaveLoadState(bool save); void SS_SetAutosave(bool on);
 void SS_RequestSaveState(int slot); void SS_RequestLoadState(int slot);
 bool SS_TakeThumbnail(uint32 *out);
+int SS_GetRandoSetting(int id); void SS_SetRandoSetting(int id, int value);
 
 #include <jni.h>
 #include "../../emu_standalone.h"
@@ -149,4 +150,12 @@ JNIEXPORT void JNICALL Java_com_dishii_zelda3_GameState_setGamepadControls(JNIEn
 // Java side keeps that mode's save states in their own folder.
 JNIEXPORT jboolean JNICALL Java_com_dishii_zelda3_GameState_isEmulatorMode(JNIEnv *env, jclass clazz) {
   return g_emu_standalone;
+}
+
+// Randomizer settings read from / written to the running seed (-1: not a seed).
+JNIEXPORT jint JNICALL Java_com_dishii_zelda3_GameState_getRandoSetting(JNIEnv *env, jclass clazz, jint id) {
+  return SS_GetRandoSetting(id);
+}
+JNIEXPORT void JNICALL Java_com_dishii_zelda3_GameState_setRandoSetting(JNIEnv *env, jclass clazz, jint id, jint value) {
+  SS_SetRandoSetting(id, value);
 }

@@ -55,7 +55,13 @@ You don't need the US ROM for seeds: the bottom screen takes its world map, dung
 
 To go back to the regular game, use CHANGE ROM and pick the US ROM. Each seed gets its own in-game save file (`saves/rando/<crc>.srm`), and save states live in `saves/rando/` so they never mix with the C port's.
 
-In emulation mode the C port's extras don't apply: no widescreen, no [Features] tweaks, no MSU-1 and no touch equipping. Those rows show N A on the settings screen. On a desktop build, `zelda3 --rom seed.sfc` does the same.
+While a seed runs, the settings screen lists what applies to it:
+- save states, button remapping, autosave, the CRT filters and swapping screens, as usual
+- **TOP SCREEN HUD**: hides the seed's HUD on the top screen, since the bottom screen shows hearts, magic and counters
+- **MSU-1 MUSIC**: randomizer seeds have MSU-1 support built in, so a standard MSU-1 pack (`.pcm` tracks, see below) plays in them; zelda3's `.opuz` packs don't
+- the seed's own options, which take effect at once: **QUICKSWAP**, **LOW HP BEEP**, **HEART COLOR**, **MENU SPEED** and **REDUCE FLASHING**. Changes made here carry over to seed files you pick later; a newly generated seed starts from the look chosen on the New Seed screen.
+
+zelda3's own extras (widescreen, the X item ring and the [Features] tweaks) change the C port's game code, so they can't apply to a seed and aren't listed then. Touch equipping isn't available for seeds either. On a desktop build, `zelda3 --rom seed.sfc` runs a seed the same way.
 
 ## Settings
 

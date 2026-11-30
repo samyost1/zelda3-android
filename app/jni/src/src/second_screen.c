@@ -614,6 +614,91 @@ void SS_SetGamepadControls(const int *in) {
   g_pending_controls_set = 1;
 }
 
+// ---- randomizer settings (emulation mode) ----
+// Cosmetic options z3randomizer reads from its own ROM while the game runs,
+// so changing the byte takes effect at once. Offsets and values match
+// alttpr.com's rom.js (and SeedBuilder.java). Values are indexes into the
+// tables below; the Android side has matching labels.
+enum {
+  kRando_Quickswap, kRando_HeartBeep, kRando_HeartColor, kRando_MenuSpeed,
+  kRando_ReduceFlashing, kRando_Count,
+};
+static const uint8 kRandoHeartBeep[5] = { 0x20, 0x40, 0x80, 0x10, 0x00 };  // normal half quarter double off
+static const uint8 kRandoMenuSpeed[4] = { 0x08, 0x10, 0xe8, 0x04 };        // normal fast instant slow
+static volatile int g_pending_rando[kRando_Count] = { -1, -1, -1, -1, -1 };
+
+// The seed's ROM when it's a z3randomizer one (alttpr.com, door/entrance
+// randomizer, Archipelago...), else NULL.
+static uint8 *SS_RandoRom(void) {
+  if (!g_emu_standalone) return NULL;
+  size_t size;
+  uint8 *rom = EmuStandalone_GetRom(&size);
+  if (!rom || size < 0x200000) return NULL;
+  const char *t = (const char *)rom + 0x7fc0;
+  if (memcmp(t, "VT ", 3) && memcmp(t, "ER", 2) && memcmp(t, "DR", 2) && memcmp(t, "AP", 2) &&
+      memcmp(t, "BM", 2))
+    return NULL;
+  return rom;
+}
+
+// Builds from 2021 on (ROM version 4+) have the heart color byte and the
+// reduce flashing option.
+static bool SS_RandoRomV4(const uint8 *rom) {
+  uint16 v = rom[0x7fe2] | rom[0x7fe3] << 8;
+  return v != 0xffff && v >= 4;
+}
+
+static int SS_IndexOf(const uint8 *tab, int n, uint8 v) {
+  for (int i = 0; i < n; i++)
+    if (tab[i] == v) return i;
+  return 0;
+}
+
+// Current value of a randomizer setting, or -1 when the running ROM has none.
+int SS_GetRandoSetting(int id) {
+  uint8 *rom = SS_RandoRom();
+  if (!rom || id < 0 || id >= kRando_Count) return -1;
+  if ((id == kRando_HeartColor || id == kRando_ReduceFlashing) && !SS_RandoRomV4(rom)) return -1;
+  int pending = g_pending_rando[id];
+  if (pending >= 0) return pending;
+  switch (id) {
+  case kRando_Quickswap: return rom[0x18004b] != 0;
+  case kRando_HeartBeep: return SS_IndexOf(kRandoHeartBeep, 5, rom[0x180033]);
+  case kRando_HeartColor: return rom[0x187020] & 3;
+  case kRando_MenuSpeed: return SS_IndexOf(kRandoMenuSpeed, 4, rom[0x180048]);
+  default: return rom[0x18017f] != 0;
+  }
+}
+
+void SS_SetRandoSetting(int id, int value) {
+  if (id >= 0 && id < kRando_Count && value >= 0)
+    g_pending_rando[id] = value;
+}
+
+static void SS_ApplyRandoSettings(void) {
+  uint8 *rom = SS_RandoRom();
+  for (int id = 0; id < kRando_Count; id++) {
+    int v = g_pending_rando[id];
+    if (v < 0) continue;
+    g_pending_rando[id] = -1;
+    if (!rom) continue;
+    switch (id) {
+    case kRando_Quickswap: rom[0x18004b] = v != 0; break;
+    case kRando_HeartBeep: rom[0x180033] = kRandoHeartBeep[v % 5]; break;
+    case kRando_HeartColor: if (SS_RandoRomV4(rom)) rom[0x187020] = v & 3; break;
+    case kRando_MenuSpeed: {
+      bool instant = v % 4 == 2;
+      rom[0x180048] = kRandoMenuSpeed[v % 4];
+      rom[0x6dd9a] = instant ? 0x20 : 0x11;
+      rom[0x6df2a] = instant ? 0x20 : 0x12;
+      rom[0x6e0e9] = instant ? 0x20 : 0x12;
+      break;
+    }
+    default: if (SS_RandoRomV4(rom)) rom[0x18017f] = v != 0; break;
+    }
+  }
+}
+
 // Called from the main loop right before ZeldaRunFrame (game thread).
 void SecondScreen_RunFrameHook(void) {
   // Track where Link last stood on the real overworld (for SS_GetIndoorExit).
@@ -629,13 +714,21 @@ void SecondScreen_RunFrameHook(void) {
     g_ss_has_outdoor = true;
   }
   if (g_emu_standalone) {
-    // Running a real ROM: the zelda3-only options (widescreen, HUD, feature
-    // bits, touch equip) would poke the C port's state into the ROM's RAM,
-    // so they're dropped. Save states and the CRT filter still work.
-    g_pending_widescreen = g_pending_hide_hud = -1;
+    // Running a real ROM: the zelda3-only options (widescreen, feature bits,
+    // touch equip) would poke the C port's state into the ROM's RAM, so
+    // they're dropped. Save states, the CRT filter, hiding the top HUD (done
+    // in VRAM by the emulator) and the randomizer's own settings work.
+    g_pending_widescreen = -1;
     g_pending_features_on = g_pending_features_off = 0;
     g_pending_equip_slot = g_pending_assign_x_slot = 0;
     g_ss_hud_refresh = false;
+    int hide = g_pending_hide_hud;
+    if (hide >= 0) {
+      g_pending_hide_hud = -1;
+      g_ss_hide_hud = hide != 0;
+    }
+    EmuStandalone_SetHideHud(g_ss_hide_hud);
+    SS_ApplyRandoSettings();
     int crt = g_pending_crt_filter;
     if (crt >= 0) {
       g_pending_crt_filter = -1;

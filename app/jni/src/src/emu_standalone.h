@@ -44,6 +44,16 @@ uint8 *EmuStandalone_GetSram(size_t *size);
 bool EmuStandalone_SramDirty(int interval);
 
 // Save states: a self-contained snapshot of the whole machine.
+// MSU-1 audio: tracks are read from <track_prefix><n>.pcm (the usual MSU-1
+// pack layout, e.g. ".../msu/alttp_msu-"). NULL leaves the chip out, so the
+// game sees a plain cartridge. output_rate is the audio device's rate.
+void EmuStandalone_SetMsu(const char *track_prefix, int volume_percent, int output_rate);
+// Blank the game's HUD on the top screen during gameplay (the second screen
+// shows hearts, magic and counters already).
+void EmuStandalone_SetHideHud(bool hide);
+// The loaded cartridge ROM (randomizer settings like quickswap live in it).
+uint8 *EmuStandalone_GetRom(size_t *size);
+
 size_t EmuStandalone_StateSize(void);
 void EmuStandalone_SaveState(uint8 *dst);
 bool EmuStandalone_LoadState(const uint8 *src, size_t size);

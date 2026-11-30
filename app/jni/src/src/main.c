@@ -549,6 +549,19 @@ int main(int argc, char** argv) {
     g_audio_channels = have.channels;
     g_frames_per_block = (534 * have.freq) / 32000;
     g_audiobuffer = malloc(g_frames_per_block * have.channels * sizeof(int16));
+    // Randomizer seeds have MSU-1 support built in; give them the chip when
+    // MSU is switched on. They play standard .pcm tracks, not zelda3's opuz.
+    if (emulate_rom && g_config.enable_msu && !(g_config.enable_msu & kMsuEnabled_Opuz)) {
+      char prefix[512];
+      const char *msu = g_config.msu_path ? g_config.msu_path : "msu/alttp_msu-";
+      const char *base = "";
+#if defined(__ANDROID__)
+      if (msu[0] != '/' && SDL_AndroidGetExternalStoragePath())
+        base = SDL_AndroidGetExternalStoragePath();
+#endif
+      snprintf(prefix, sizeof(prefix), "%s%s%s", base, *base ? "/" : "", msu);
+      EmuStandalone_SetMsu(prefix, g_config.msuvolume ? g_config.msuvolume : 100, have.freq);
+    }
   }
 
   if (argc >= 1 && !g_run_without_emu && !emulate_rom)

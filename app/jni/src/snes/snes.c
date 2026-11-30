@@ -367,12 +367,20 @@ static void snes_writeReg(Snes* snes, uint16_t adr, uint8_t val) {
   }
 }
 
+// Expansion registers at $2000-$2007 (the MSU-1 chip in standalone mode).
+// NULL reads fall through to open bus, as on a plain cartridge.
+uint8_t (*g_snes_io2000_read)(uint16_t adr);
+void (*g_snes_io2000_write)(uint16_t adr, uint8_t val);
+
 static uint8_t snes_rread(Snes* snes, uint32_t adr) {
   uint8_t bank = adr >> 16;
   adr &= 0xffff;
   if((bank & 0x7f) < 0x40 && adr < 0x4380) {
     if(adr < 0x2000) {
       return snes->ram[adr]; // ram mirror
+    }
+    if(adr < 0x2008 && g_snes_io2000_read) {
+      return g_snes_io2000_read(adr);
     }
     if(adr >= 0x2100 && adr < 0x2200) {
       return snes_readBBus(snes, adr & 0xff); // B-bus
@@ -419,6 +427,9 @@ void snes_write(Snes* snes, uint32_t adr, uint8_t val) {
       }
 
       snes->ram[adr] = val; // ram mirror
+    } else if(adr < 0x2008) {
+      if (g_snes_io2000_write)
+        g_snes_io2000_write(adr, val);
     } else if(adr >= 0x2100 && adr < 0x2200) {
       snes_writeBBus(snes, adr & 0xff, val); // B-bus
     } else if(adr == 0x4016) {

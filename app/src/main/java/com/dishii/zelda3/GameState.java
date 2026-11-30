@@ -66,6 +66,14 @@ public class GameState {
      *  of the C port; its save states then live in saves/rando/. */
     public static native boolean isEmulatorMode();
 
+    // Randomizer settings the running seed reads from its ROM (emulation mode);
+    // ids below, values are indexes into MinimapView's label lists. get returns
+    // -1 when the ROM isn't a randomizer seed (or is too old for that option).
+    public static final int RANDO_QUICKSWAP = 0, RANDO_HEART_BEEP = 1, RANDO_HEART_COLOR = 2,
+            RANDO_MENU_SPEED = 3, RANDO_REDUCE_FLASHING = 4;
+    public static native int getRandoSetting(int id);
+    public static native void setRandoSetting(int id, int value);
+
     /** Fills out (12 ints) with the button bound to each joypad command, -1 = unbound.
      *  Command order: Up, Down, Left, Right, Select, Start, A, B, X, Y, L, R. */
     public static native void getGamepadControls(int[] out);
