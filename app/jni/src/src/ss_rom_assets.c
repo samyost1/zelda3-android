@@ -1,7 +1,8 @@
 // Second-screen art for a randomizer seed when zelda3_assets.dat is missing.
 //
 // The bottom screen draws its world map, item icons, digits, Link's head and
-// dungeon maps from a handful of zelda3 assets. Those normally come from
+// dungeon maps from a handful of zelda3 assets, and uses the exit table to
+// place Link on the map while he's in his house before stepping outside. Those normally come from
 // zelda3_assets.dat (built from the US ROM), but a seed made in the app only
 // needs the Japanese ROM, so here the same assets are cut out of the running
 // ROM instead: randomizer seeds are built on the Japanese 1.0 ROM and keep its
@@ -33,6 +34,10 @@ enum {
   kAsset_OverworldMapPaletteData = 93,
   kAsset_DungMapFloorLayout = 97,
   kAsset_DungMapTiles = 98,
+  kAsset_ExitDataScreenIndex = 130,
+  kAsset_ExitDataRooms = 131,
+  kAsset_ExitDataXCoord = 135,
+  kAsset_ExitDataYCoord = 136,
 };
 
 // Japanese 1.0 layout (file offsets into the unheadered ROM).
@@ -51,6 +56,14 @@ enum {
   kJp_HudPalData = 0xDD660,             // $1B:D660, 64 colors
   kJp_DungMapLayoutPtrs = 0x57615,      // $0A:F615 (US $0A:F605), 14 words into bank 0A
   kJp_DungMapTilePtrs = 0x57BF4,        // $0A:FBF4 (US $0A:FBE4)
+  // The overworld exit table, one column after another, 79 rows (the
+  // offsets the entrance/door randomizers write to): where each building's
+  // door comes out. Entrance shuffle seeds have their shuffled exits here.
+  kJp_ExitRooms = 0x15AEE,              // $02:DAEE, room id per row (US $02:DD8A)
+  kJp_ExitScreenIndex = 0x15B8C,        // overworld screen per row
+  kJp_ExitLinkY = 0x15DB5,              // Link's position outside, absolute
+  kJp_ExitLinkX = 0x15E53,
+  kExitRows = 79,
 };
 
 static const uint8 *g_rom;
@@ -233,6 +246,28 @@ bool SS_LoadAssetsFromRom(const uint8 *rom, size_t size) {
   ok = ok && AddPacked(&b, &sp[kAsset_DungMapFloorLayout], lay_offs, lay_lens, 14);
   ok = ok && AddPacked(&b, &sp[kAsset_DungMapTiles], tile_offs, tile_lens, 14);
 
+  // The exit table only places the map marker when Link starts out inside
+  // his house (or a state loads into a room), so it's optional: taken when
+  // the room column lists Link's house (room $104) and every row holding a
+  // room number has a real overworld screen. (Rows $1000 up are the game's
+  // special entries and $FFFF is unused; lookups only ever match rooms.)
+  bool exits = false;
+  if (ok && kJp_ExitLinkX + kExitRows * 2 <= size) {
+    for (int i = 0; i < kExitRows; i++)
+      exits |= RomWord(kJp_ExitRooms + i * 2) == 0x104;
+    for (int i = 0; i < kExitRows && exits; i++) {
+      uint16 room = RomWord(kJp_ExitRooms + i * 2);
+      if (room < 0x200 && g_rom[kJp_ExitScreenIndex + i] >= 0xa0)
+        exits = false;
+    }
+    if (exits) {
+      ok = AddRaw(&b, &sp[kAsset_ExitDataRooms], kJp_ExitRooms, kExitRows * 2) &&
+           AddRaw(&b, &sp[kAsset_ExitDataScreenIndex], kJp_ExitScreenIndex, kExitRows) &&
+           AddRaw(&b, &sp[kAsset_ExitDataXCoord], kJp_ExitLinkX, kExitRows * 2) &&
+           AddRaw(&b, &sp[kAsset_ExitDataYCoord], kJp_ExitLinkY, kExitRows * 2);
+    }
+  }
+
   if (!ok) {
     free(b.p);
     return false;
@@ -246,6 +281,16 @@ bool SS_LoadAssetsFromRom(const uint8 *rom, size_t size) {
     kAsset_HudPalData, kAsset_DungMapTiles, kAsset_DungMapFloorLayout,
   };
   g_ss_assets_from_rom = true;
+  if (exits) {
+    static const int kExitAssets[] = {
+      kAsset_ExitDataRooms, kAsset_ExitDataScreenIndex, kAsset_ExitDataXCoord, kAsset_ExitDataYCoord,
+    };
+    for (size_t i = 0; i < sizeof(kExitAssets) / sizeof(kExitAssets[0]); i++) {
+      int a = kExitAssets[i];
+      g_asset_sizes[a] = (uint32)sp[a].size;
+      g_asset_ptrs[a] = b.p + sp[a].off;
+    }
+  }
   for (size_t i = 0; i < sizeof(kOrder) / sizeof(kOrder[0]); i++) {
     int a = kOrder[i];
     g_asset_sizes[a] = (uint32)sp[a].size;
