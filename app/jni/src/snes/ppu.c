@@ -21,6 +21,7 @@ static int ppu_getPixelForMode7(Ppu* ppu, int x, int layer, bool priority);
 static bool ppu_getWindowState(Ppu* ppu, int layer, int x);
 static bool ppu_evaluateSprites(Ppu* ppu, int line);
 static void PpuDrawWholeLine(Ppu *ppu, uint y);
+static void PpuUpdateBrightness(Ppu *ppu);
 
 #define IS_SCREEN_ENABLED(ppu, sub, layer) (ppu->screenEnabled[sub] & (1 << layer))
 #define IS_SCREEN_WINDOWED(ppu, sub, layer) (ppu->screenWindowed[sub] & (1 << layer))
@@ -134,7 +135,21 @@ void PpuBeginDrawing(Ppu *ppu, uint8_t *pixels, size_t pitch, uint32_t render_fl
   ppu->renderPitch = (uint)pitch;
   ppu->renderBuffer = pixels;
 
-  // Cache the brightness computation
+  PpuUpdateBrightness(ppu);
+
+  if (PpuGetCurrentRenderScale(ppu, ppu->renderFlags) == 4) {
+    for (int i = 0; i < 256; i++) {
+      uint32 color = ppu->cgram[i];
+      ppu->colorMapRgb[i] = ppu->brightnessMult[color & 0x1f] << 16 | ppu->brightnessMult[(color >> 5) & 0x1f] << 8 | ppu->brightnessMult[(color >> 10) & 0x1f];
+    }
+  }
+}
+
+// Cache the brightness computation. Also redone when INIDISP changes it
+// mid-frame: a real ROM can turn the screen on while lines are being drawn
+// (a randomizer's file select finishes its vblank work a few lines into
+// the frame), and the rest of the frame has to come out at that brightness.
+static void PpuUpdateBrightness(Ppu *ppu) {
   if (ppu->brightness != ppu->lastBrightnessMult) {
     uint8_t ppu_brightness = ppu->brightness;
     ppu->lastBrightnessMult = ppu_brightness;
@@ -143,13 +158,6 @@ void PpuBeginDrawing(Ppu *ppu, uint8_t *pixels, size_t pitch, uint32_t render_fl
       ((i << 3) | (i >> 2)) * ppu_brightness / 15;
     // Store 31 extra entries to remove the need for clamping to 31.
     memset(&ppu->brightnessMult[32], ppu->brightnessMult[31], 31);
-  }
-
-  if (PpuGetCurrentRenderScale(ppu, ppu->renderFlags) == 4) {
-    for (int i = 0; i < 256; i++) {
-      uint32 color = ppu->cgram[i];
-      ppu->colorMapRgb[i] = ppu->brightnessMult[color & 0x1f] << 16 | ppu->brightnessMult[(color >> 5) & 0x1f] << 8 | ppu->brightnessMult[(color >> 10) & 0x1f];
-    }
   }
 }
 
@@ -1367,6 +1375,7 @@ void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val) {
     case 0x00: {  // INIDISP
       ppu->brightness = val & 0xf;
       ppu->forcedBlank = val & 0x80;
+      PpuUpdateBrightness(ppu);  // takes effect from the next line drawn
       break;
     }
     case 0x01: {  // OBSEL (zelda3 itself always writes 2)
