@@ -177,7 +177,9 @@ final class SpoilerText {
     }
 
     private static String prettyKey(String k) {
-        String s = k.replace("enemizer.", "enemy ").replace('_', ' ').replace('.', ' ');
+        // enemizer.enemy_shuffle -> "Enemy shuffle", enemizer.boss_shuffle -> "Boss shuffle"
+        String s = k.replace("enemizer.enemy_", "enemy ").replace("enemizer.", "")
+                .replace('_', ' ').replace('.', ' ');
         return s.isEmpty() ? s : Character.toUpperCase(s.charAt(0)) + s.substring(1);
     }
 

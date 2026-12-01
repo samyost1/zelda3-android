@@ -1,5 +1,5 @@
 # zelda3-android: randomizer edition
-**This fork adds randomizer support.** Besides the regular game, the app can play [A Link to the Past Randomizer](https://alttpr.com) seeds and the Japanese 1.0 ROM ("Zelda no Densetsu: Kamigami no Triforce"), and it can generate new seeds itself through alttpr.com, with a spoiler log viewer on the bottom screen. Seeds run on the app's built-in SNES core, and the dual-screen map and inventory keep working. See [Randomizer seeds](#randomizer-seeds-and-the-japanese-rom) below.
+**This fork adds randomizer support.** Besides the regular game, the app can play [A Link to the Past Randomizer](https://alttpr.com) seeds and the Japanese 1.0 ROM ("Zelda no Densetsu: Kamigami no Triforce"), and it can generate new seeds itself through alttpr.com, with a spoiler log viewer on the bottom screen. Seeds run on the app's built-in SNES core, and the dual-screen map and inventory keep working. See [Randomizer seeds](#randomizer-seeds-and-the-japanese-rom) and the [screenshots](#screenshots) below.
 
 Forked from: https://github.com/samyost1/zelda3-android <br>
 Original Repository: https://github.com/snesrev/zelda3 <br>
@@ -32,6 +32,34 @@ The game itself is controller only, but the bottom screen has full touch control
 ## Randomizer seeds (and the Japanese ROM)
 
 Randomizer seeds from [alttpr.com](https://alttpr.com) are built from the Japanese 1.0 ROM ("Zelda no Densetsu: Kamigami no Triforce") and add a lot of new game code, which the C port can't run. For those, the app has an emulation mode: the seed runs on the built-in SNES core instead, and the bottom screen still follows along, because it reads the game's memory and randomizers keep the original layout.
+
+### Screenshots
+
+Taken on the Android emulator, set up like an AYN Thor (1920×1080 top screen, 1240×1080 bottom screen), with a seed generated in the app.
+
+**Generating a seed:** presets and options, the sprite picker (all of alttpr.com's sprites), and the finished seed with its hash code.
+
+<img src="docs/screenshots/seed-generator.png" width="820">
+
+**Playing it:** widescreen on top, and the bottom screen's live map with Link's marker in the seed's sprite, inside his house and outside.
+
+<p><img src="docs/screenshots/dual-links-house.png" width="405"> <img src="docs/screenshots/dual-overworld-map.png" width="405"></p>
+
+**Assists:** giving an item makes Link hold it up on the top screen. Next to it is the Items tab after a few gifts; tap an item to equip it.
+
+<p><img src="docs/screenshots/dual-assist-give-item.png" width="405"> <img src="docs/screenshots/dual-items.png" width="405"></p>
+
+**Bottom screen menus:** Gear, the settings rows for seeds, and the Assists panel.
+
+<img src="docs/screenshots/menus.png" width="820">
+
+**Spoiler log:** the seed's settings, then item locations after SHOW SPOILERS.
+
+<img src="docs/screenshots/spoiler-log.png" width="820">
+
+**File select** shows the seed's hash code, the same one alttpr.com shows.
+
+<img src="docs/screenshots/file-select.png" width="480">
 
 ### Making a seed in the app
 
