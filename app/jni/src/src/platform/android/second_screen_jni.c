@@ -21,8 +21,12 @@ bool SS_GetIndoorExit(int *out);
 void SS_SaveLoadState(bool save); void SS_SetAutosave(bool on);
 void SS_RequestSaveState(int slot); void SS_RequestLoadState(int slot);
 bool SS_TakeThumbnail(uint32 *out);
+int SS_GetRandoSetting(int id); void SS_SetRandoSetting(int id, int value);
+bool SS_AssistsAvailable(void); void SS_SetAssist(int id, bool on); bool SS_GetAssist(int id);
+void SS_AssistAction(int action); int SS_GiveItem(int item); bool SS_GivePending(void);
 
 #include <jni.h>
+#include "../../emu_standalone.h"
 
 static uint32 g_jni_px[512 * 512];  // scratch for the render wrappers
 
@@ -142,4 +146,38 @@ JNIEXPORT void JNICALL Java_com_dishii_zelda3_GameState_setGamepadControls(JNIEn
   int tmp[12];
   for (int i = 0; i < 12; i++) tmp[i] = buf[i];
   SS_SetGamepadControls(tmp);
+}
+
+// True when a real ROM (e.g. a randomizer seed) runs on the SNES core; the
+// Java side keeps that mode's save states in their own folder.
+JNIEXPORT jboolean JNICALL Java_com_dishii_zelda3_GameState_isEmulatorMode(JNIEnv *env, jclass clazz) {
+  return g_emu_standalone;
+}
+
+// Randomizer settings read from / written to the running seed (-1: not a seed).
+JNIEXPORT jint JNICALL Java_com_dishii_zelda3_GameState_getRandoSetting(JNIEnv *env, jclass clazz, jint id) {
+  return SS_GetRandoSetting(id);
+}
+JNIEXPORT void JNICALL Java_com_dishii_zelda3_GameState_setRandoSetting(JNIEnv *env, jclass clazz, jint id, jint value) {
+  SS_SetRandoSetting(id, value);
+}
+
+// Assists for seeds: give items, refills, infinite hearts/magic/ammo.
+JNIEXPORT jboolean JNICALL Java_com_dishii_zelda3_GameState_assistsAvailable(JNIEnv *env, jclass clazz) {
+  return SS_AssistsAvailable();
+}
+JNIEXPORT void JNICALL Java_com_dishii_zelda3_GameState_setAssist(JNIEnv *env, jclass clazz, jint id, jboolean on) {
+  SS_SetAssist(id, on);
+}
+JNIEXPORT jboolean JNICALL Java_com_dishii_zelda3_GameState_getAssist(JNIEnv *env, jclass clazz, jint id) {
+  return SS_GetAssist(id);
+}
+JNIEXPORT void JNICALL Java_com_dishii_zelda3_GameState_assistAction(JNIEnv *env, jclass clazz, jint action) {
+  SS_AssistAction(action);
+}
+JNIEXPORT jint JNICALL Java_com_dishii_zelda3_GameState_giveItem(JNIEnv *env, jclass clazz, jint item) {
+  return SS_GiveItem(item);
+}
+JNIEXPORT jboolean JNICALL Java_com_dishii_zelda3_GameState_givePending(JNIEnv *env, jclass clazz) {
+  return SS_GivePending();
 }

@@ -88,6 +88,7 @@ struct Ppu {
 
   // vram access
   uint16_t vramPointer;
+  uint16_t vramReadBuffer;  // prefetch latch for $2139/$213A reads
   uint16_t vramIncrement;
   bool vramIncrementOnHigh;
   // cgram access

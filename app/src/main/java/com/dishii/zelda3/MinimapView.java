@@ -144,7 +144,74 @@ public class MinimapView extends View {
     // touch regions (recomputed during draw)
     private final RectF tabItemsR = new RectF(), tabGearR = new RectF(), tabMapR = new RectF();
     private final RectF tabSettingsR = new RectF(), remapBackR = new RectF();
-    private final RectF[] settingsRowR = new RectF[12 + FEAT_MASKS.length];
+    // rows 0-11 fixed, 12 = CHANGE ROM, then the feature toggles
+    private static final int ROW_CHANGE_ROM = 12, ROW_NEW_SEED = 13, ROW_SPOILER = 14, ROW_FEAT0 = 15;
+    // randomizer settings, only listed while a seed runs (ids = GameState.RANDO_*)
+    private static final int ROW_RANDO0 = ROW_FEAT0 + FEAT_MASKS.length, ROW_ASSISTS = ROW_RANDO0 + 5,
+            ROW_COUNT = ROW_ASSISTS + 1;
+    private static final String[] RANDO_LABELS = {
+        "QUICKSWAP", "LOW HP BEEP", "HEART COLOR", "MENU SPEED", "REDUCE FLASHING",
+    };
+    private static final String[][] RANDO_VALUES = {
+        {"OFF", "ON"}, {"NORMAL", "HALF", "QUARTER", "DOUBLE", "OFF"},
+        {"RED", "BLUE", "GREEN", "YELLOW"}, {"NORMAL", "FAST", "INSTANT", "SLOW"}, {"OFF", "ON"},
+    };
+    private boolean randoPrefsApplied;
+
+    // ASSISTS sub-screen (seeds only): helpers for players starting out.
+    // Row kinds: header, toggle (GameState.setAssist id), one-shot action
+    // (assistAction id), give (randomizer item id for giveItem).
+    private static final int A_HEAD = 0, A_TOGGLE = 1, A_ACTION = 2, A_GIVE = 3;
+    private static final class AssistRow {
+        final int kind, id;
+        final String label;
+        AssistRow(int kind, int id, String label) { this.kind = kind; this.id = id; this.label = label; }
+    }
+    // progressive sword/shield/armor/gloves/bow step up one level per gift
+    private static final AssistRow[] ASSISTS = {
+        new AssistRow(A_HEAD, 0, "ALWAYS FULL"),
+        new AssistRow(A_TOGGLE, 0, "INFINITE HEARTS"), new AssistRow(A_TOGGLE, 1, "INFINITE MAGIC"),
+        new AssistRow(A_TOGGLE, 2, "INFINITE BOMBS"), new AssistRow(A_TOGGLE, 3, "INFINITE ARROWS"),
+        new AssistRow(A_HEAD, 0, "REFILL"),
+        new AssistRow(A_ACTION, 0, "REFILL HEARTS"), new AssistRow(A_ACTION, 1, "REFILL MAGIC"),
+        new AssistRow(A_ACTION, 2, "REFILL BOMBS"), new AssistRow(A_ACTION, 3, "REFILL ARROWS"),
+        new AssistRow(A_ACTION, 4, "ADD 300 RUPEES"), new AssistRow(A_ACTION, 5, "MAPS AND COMPASSES"),
+        new AssistRow(A_HEAD, 0, "GIVE AN ITEM"),
+        new AssistRow(A_GIVE, 0x5e, "SWORD"), new AssistRow(A_GIVE, 0x5f, "SHIELD"),
+        new AssistRow(A_GIVE, 0x60, "ARMOR"), new AssistRow(A_GIVE, 0x61, "GLOVES"),
+        new AssistRow(A_GIVE, 0x64, "BOW"), new AssistRow(A_GIVE, 0x0c, "BOOMERANG"),
+        new AssistRow(A_GIVE, 0x2a, "RED BOOMERANG"), new AssistRow(A_GIVE, 0x0a, "HOOKSHOT"),
+        new AssistRow(A_GIVE, 0x29, "MUSHROOM"), new AssistRow(A_GIVE, 0x0d, "MAGIC POWDER"),
+        new AssistRow(A_GIVE, 0x07, "FIRE ROD"), new AssistRow(A_GIVE, 0x08, "ICE ROD"),
+        new AssistRow(A_GIVE, 0x0f, "BOMBOS"), new AssistRow(A_GIVE, 0x10, "ETHER"),
+        new AssistRow(A_GIVE, 0x11, "QUAKE"), new AssistRow(A_GIVE, 0x12, "LAMP"),
+        new AssistRow(A_GIVE, 0x09, "HAMMER"), new AssistRow(A_GIVE, 0x13, "SHOVEL"),
+        new AssistRow(A_GIVE, 0x4a, "FLUTE"), new AssistRow(A_GIVE, 0x21, "BUG NET"),
+        new AssistRow(A_GIVE, 0x1d, "BOOK OF MUDORA"), new AssistRow(A_GIVE, 0x16, "BOTTLE"),
+        new AssistRow(A_GIVE, 0x15, "CANE OF SOMARIA"), new AssistRow(A_GIVE, 0x18, "CANE OF BYRNA"),
+        new AssistRow(A_GIVE, 0x19, "MAGIC CAPE"), new AssistRow(A_GIVE, 0x1a, "MAGIC MIRROR"),
+        new AssistRow(A_GIVE, 0x4b, "PEGASUS BOOTS"), new AssistRow(A_GIVE, 0x1e, "FLIPPERS"),
+        new AssistRow(A_GIVE, 0x1f, "MOON PEARL"), new AssistRow(A_GIVE, 0x3e, "HEART CONTAINER"),
+        new AssistRow(A_GIVE, 0x4e, "HALF MAGIC"), new AssistRow(A_GIVE, 0x31, "10 BOMBS"),
+        new AssistRow(A_GIVE, 0x44, "10 ARROWS"),
+        new AssistRow(A_HEAD, 0, "IN A DUNGEON"),
+        new AssistRow(A_GIVE, 0x24, "SMALL KEY"), new AssistRow(A_GIVE, 0x32, "BIG KEY"),
+        new AssistRow(A_GIVE, 0x33, "MAP"), new AssistRow(A_GIVE, 0x25, "COMPASS"),
+    };
+    private boolean assistsMode, assistPrefsApplied;
+    private final RectF assistsBackR = new RectF();
+    private final RectF[] assistRowR = new RectF[ASSISTS.length];
+    private float assistsScroll, assistsMaxScroll, assistsListTop, assistsListBot;
+    private boolean assistsTouch, assistsScrolling;
+    private float assistsTouchStartY, assistsTouchLastY;
+    private int assistFlashRow = -1, assistGiveRow = -1;
+    private String assistFlashMsg;
+    private long assistFlashUntil;
+
+    // the rows shown right now (row ids), rebuilt each draw; rects are per position
+    private final int[] visRows = new int[ROW_COUNT];
+    private int visCount;
+    private final RectF[] settingsRowR = new RectF[ROW_COUNT];
     private final RectF[] remapRowR = new RectF[12];
     private final RectF mapAreaR = new RectF(), yRingR = new RectF(), xRingR = new RectF();
 
@@ -200,6 +267,23 @@ public class MinimapView extends View {
     private float statesListTop, statesListBot;
     private boolean statesTouch, statesScrolling;
     private float statesTouchStartY, statesTouchLastY;
+
+    // SPOILER LOG sub-screen: the generated seed's spoiler (SeedActivity writes
+    // it), drawn with a normal font since the pixel font is A-Z only. It opens
+    // on the seed's settings; the item locations wait for SHOW SPOILERS.
+    private boolean spoilerMode = false, spoilerRevealed = false;
+    private final RectF spoilerBackR = new RectF(), spoilerRevealR = new RectF();
+    private java.util.List<String> spoilerRaw;           // file lines
+    private final java.util.List<String> spoilerLines = new java.util.ArrayList<>();
+    private final java.util.List<Integer> spoilerKinds = new java.util.ArrayList<>();
+    private float spoilerWrapW = -1;
+    private boolean spoilerWrapRevealed;
+    private float spoilerScroll, spoilerMaxScroll, spoilerListTop, spoilerListBot;
+    private boolean spoilerTouch, spoilerScrolling;
+    private float spoilerTouchStartY, spoilerTouchLastY, spoilerFling;
+    private long spoilerFlingAt;
+    private android.view.VelocityTracker spoilerVelocity;
+    private final android.text.TextPaint spoilerPaint = new android.text.TextPaint(Paint.ANTI_ALIAS_FLAG);
     private static final String[] MONTHS = {
         "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
     };
@@ -262,6 +346,7 @@ public class MinimapView extends View {
         for (int i = 0; i < plaqueR.length; i++) plaqueR[i] = new RectF();
         for (int i = 0; i < remapRowR.length; i++) remapRowR[i] = new RectF();
         for (int i = 0; i < settingsRowR.length; i++) settingsRowR[i] = new RectF();
+        for (int i = 0; i < assistRowR.length; i++) assistRowR[i] = new RectF();
         for (int i = 0; i < STATE_SLOTS; i++) {
             stateSaveR[i] = new RectF();
             stateLoadR[i] = new RectF();
@@ -439,6 +524,29 @@ public class MinimapView extends View {
             // and the counters, so the game's own strip is redundant
             if (getContext().getSharedPreferences("secondscreen", 0).getBoolean("hideTopHud", true))
                 GameState.setHudHidden(true);
+        }
+
+        // re-apply randomizer settings changed here before, once the seed runs
+        if (!randoPrefsApplied && !nativeBroken && emulatorMode()) {
+            randoPrefsApplied = true;
+            android.content.SharedPreferences sp = getContext().getSharedPreferences("secondscreen", 0);
+            for (int id = 0; id < RANDO_LABELS.length; id++) {
+                int v = sp.getInt("rando_" + id, -1);
+                if (v >= 0 && v < RANDO_VALUES[id].length && randoSetting(id) >= 0)
+                    GameState.setRandoSetting(id, v);
+            }
+            // the always-full assists stay on across launches once switched on
+            if (assistsAvailable()) {
+                for (int id = 0; id < 4; id++)
+                    if (sp.getBoolean("assist_" + id, false)) GameState.setAssist(id, true);
+            }
+        }
+
+        // a seed has no X item (that's zelda3's ItemSwitchLR), so no X ring
+        // while one runs; the ini setting is left alone for the regular game
+        if (xRing && !nativeBroken && emulatorMode()) {
+            xRing = false;
+            armedRing = 0;
         }
 
         // the X ring only works with the ItemSwitchLR feature; if the ini has the
@@ -977,9 +1085,20 @@ public class MinimapView extends View {
             drawStatesPanel(c, r);
             return;
         }
+        if (spoilerMode) {
+            drawSpoilerPanel(c, r);
+            return;
+        }
+        if (assistsMode) {
+            drawAssistsPanel(c, r);
+            return;
+        }
         drawText(c, "SETTINGS", r.centerX() - textWidth("SETTINGS", 3 * u) / 2, r.top + 18 * u, 3 * u);
 
         boolean ws = false, crt = false, hudHidden = false;
+        // A randomizer runs on the SNES core: the C port's own options don't
+        // apply and are left out; the seed's own settings are listed instead.
+        boolean emu = emulatorMode();
         int feats = 0;
         if (!nativeBroken) {
             ws = GameState.isWidescreen();
@@ -987,7 +1106,17 @@ public class MinimapView extends View {
             hudHidden = GameState.isHudHidden();
             feats = GameState.getFeatures();
         }
-        int n = settingsRowR.length;
+        visCount = 0;
+        for (int pos = 0; pos < ROW_COUNT; pos++) {
+            // listed order: the usual rows, ASSISTS, the seed's settings, the C port's tweaks
+            int id = pos < ROW_FEAT0 ? pos : pos == ROW_FEAT0 ? ROW_ASSISTS
+                    : pos <= ROW_FEAT0 + 5 ? ROW_RANDO0 + pos - ROW_FEAT0 - 1 : pos - 6;
+            if (emu ? hiddenInEmu(id) : id >= ROW_RANDO0) continue;
+            if (id == ROW_ASSISTS ? !assistsAvailable()
+                    : id >= ROW_RANDO0 && randoSetting(id - ROW_RANDO0) < 0) continue;
+            visRows[visCount++] = id;
+        }
+        int n = visCount;
         float rowH = 76 * u, gap = 18 * u;
         settingsListTop = r.top + 56 * u;
         settingsListBot = r.bottom - 16 * u;
@@ -997,9 +1126,10 @@ public class MinimapView extends View {
         c.save();
         c.clipRect(r.left + 12 * u, settingsListTop, r.right - 12 * u, settingsListBot);
         float y0 = settingsListTop - settingsScroll;
-        for (int i = 0; i < n; i++) {
-            RectF row = settingsRowR[i];
-            row.set(r.left + 28 * u, y0 + i * (rowH + gap), r.right - 28 * u, y0 + i * (rowH + gap) + rowH);
+        for (int k = 0; k < n; k++) {
+            int i = visRows[k];
+            RectF row = settingsRowR[k];
+            row.set(r.left + 28 * u, y0 + k * (rowH + gap), r.right - 28 * u, y0 + k * (rowH + gap) + rowH);
             if (row.bottom < settingsListTop || row.top > settingsListBot) continue;
             fill.setColor(Color.rgb(28, 28, 28));
             c.drawRoundRect(row, 8 * u, 8 * u, fill);
@@ -1026,8 +1156,18 @@ public class MinimapView extends View {
                 v = !msuPack ? "NO PACK"
                         : msuOn != msuOnApplied ? "RESTART" : (msuOn ? "ON" : "OFF");
             }
+            else if (i == ROW_CHANGE_ROM) { label = "CHANGE ROM"; v = null; }
+            else if (i == ROW_NEW_SEED) { label = "NEW SEED"; v = null; }
+            else if (i == ROW_SPOILER) { label = "SPOILER LOG"; v = spoilerFile().isFile() ? null : "NONE"; }
+            else if (i == ROW_ASSISTS) { label = "ASSISTS"; v = null; }
+            else if (i >= ROW_RANDO0) {
+                int id = i - ROW_RANDO0;
+                label = RANDO_LABELS[id];
+                int s = randoSetting(id);
+                v = RANDO_VALUES[id][Math.max(0, Math.min(s, RANDO_VALUES[id].length - 1))];
+            }
             else {
-                int f = i - 12;
+                int f = i - ROW_FEAT0;
                 label = FEAT_LABELS[f];
                 v = (((feats & FEAT_MASKS[f]) != 0) ^ FEAT_INVERT[f]) ? "ON" : "OFF";
             }
@@ -1058,11 +1198,187 @@ public class MinimapView extends View {
         }
     }
 
+    // Rows for options of the C port (the X item, the [Features] tweaks) that
+    // change zelda3's own game code, so they can't apply to a real ROM and
+    // aren't listed while one runs. (Widescreen works for seeds too.)
+    private static boolean hiddenInEmu(int i) {
+        return i == 9 || (i >= ROW_FEAT0 && i < ROW_RANDO0);
+    }
+
+    private int randoSetting(int id) {
+        if (nativeBroken) return -1;
+        try {
+            return GameState.getRandoSetting(id);
+        } catch (UnsatisfiedLinkError e) {
+            return -1;
+        }
+    }
+
+    private boolean assistsAvailable() {
+        if (nativeBroken) return false;
+        try {
+            return GameState.assistsAvailable();
+        } catch (UnsatisfiedLinkError e) {
+            return false;
+        }
+    }
+
+    // ---------- assists (seeds) ----------
+
+    private void drawAssistsPanel(Canvas c, RectF r) {
+        drawText(c, "ASSISTS", r.centerX() - textWidth("ASSISTS", 3 * u) / 2, r.top + 18 * u, 3 * u);
+        assistsBackR.set(r.left + 20 * u, r.top + 12 * u, r.left + 110 * u, r.top + 50 * u);
+        fill.setColor(Color.rgb(28, 28, 28));
+        c.drawRoundRect(assistsBackR, 8 * u, 8 * u, fill);
+        stroke.setStrokeWidth(3 * u); stroke.setColor(COL_GOLD_DARK);
+        c.drawRoundRect(assistsBackR, 8 * u, 8 * u, stroke);
+        drawText(c, "BACK", assistsBackR.centerX() - textWidth("BACK", 2.2f * u) / 2,
+                assistsBackR.centerY() - 9 * u, 2.2f * u);
+
+        boolean pending = GameState.givePending();
+        long now = System.nanoTime();
+        if (assistGiveRow >= 0 && !pending) {
+            // the queued item reached Link
+            assistFlashRow = assistGiveRow;
+            assistFlashMsg = "GIVEN";
+            assistFlashUntil = now + 1_500_000_000L;
+            assistGiveRow = -1;
+        }
+
+        float rowH = 76 * u, headH = 52 * u, gap = 14 * u;
+        assistsListTop = r.top + 62 * u;
+        assistsListBot = r.bottom - 16 * u;
+        float total = 0;
+        for (AssistRow a : ASSISTS) total += (a.kind == A_HEAD ? headH : rowH) + gap;
+        assistsMaxScroll = Math.max(0, total - gap - (assistsListBot - assistsListTop));
+        assistsScroll = clamp(assistsScroll, 0, assistsMaxScroll);
+
+        c.save();
+        c.clipRect(r.left + 12 * u, assistsListTop, r.right - 12 * u, assistsListBot);
+        float y = assistsListTop - assistsScroll;
+        for (int k = 0; k < ASSISTS.length; k++) {
+            AssistRow a = ASSISTS[k];
+            float h = a.kind == A_HEAD ? headH : rowH;
+            RectF row = assistRowR[k];
+            row.set(r.left + 28 * u, y, r.right - 28 * u, y + h);
+            y += h + gap;
+            if (row.bottom < assistsListTop || row.top > assistsListBot) continue;
+            if (a.kind == A_HEAD) {
+                // a section title: gold underline, no box
+                drawText(c, a.label, row.left + 6 * u, row.bottom - 34 * u, 2.4f * u);
+                fill.setColor(COL_GOLD_DARK);
+                c.drawRect(row.left, row.bottom - 6 * u, row.right, row.bottom - 3 * u, fill);
+                continue;
+            }
+            fill.setColor(Color.rgb(28, 28, 28));
+            c.drawRoundRect(row, 8 * u, 8 * u, fill);
+            stroke.setStrokeWidth(3 * u); stroke.setColor(COL_GOLD_DARK);
+            c.drawRoundRect(row, 8 * u, 8 * u, stroke);
+            String v;
+            if (k == assistFlashRow && now < assistFlashUntil) v = assistFlashMsg;
+            else if (a.kind == A_TOGGLE) v = GameState.getAssist(a.id) ? "ON" : "OFF";
+            else if (a.kind == A_ACTION) v = "GO";
+            else v = (k == assistGiveRow && pending) ? "WAIT" : "GIVE";
+            float ty = row.centerY() - 12 * u;
+            drawText(c, a.label, row.left + 22 * u, ty, 3 * u);
+            drawText(c, v, row.right - 22 * u - textWidth(v, 3 * u), ty, 3 * u);
+        }
+        c.restore();
+
+        if (assistsMaxScroll > 0) {
+            float span = assistsListBot - assistsListTop;
+            float thumbH = Math.max(40 * u, span * span / (span + assistsMaxScroll));
+            float thumbY = assistsListTop + (span - thumbH) * (assistsScroll / assistsMaxScroll);
+            fill.setColor(Color.rgb(28, 28, 28));
+            dst.set(r.right - 20 * u, assistsListTop, r.right - 14 * u, assistsListBot);
+            c.drawRoundRect(dst, 3 * u, 3 * u, fill);
+            fill.setColor(COL_GOLD_DARK);
+            dst.set(r.right - 20 * u, thumbY, r.right - 14 * u, thumbY + thumbH);
+            c.drawRoundRect(dst, 3 * u, 3 * u, fill);
+        }
+    }
+
+    private void assistFlash(int row, String msg) {
+        assistFlashRow = row;
+        assistFlashMsg = msg;
+        assistFlashUntil = System.nanoTime() + 1_500_000_000L;
+    }
+
+    private void assistsTap(float x, float y) {
+        if (nativeBroken || y < assistsListTop || y > assistsListBot) return;
+        for (int k = 0; k < ASSISTS.length; k++) {
+            AssistRow a = ASSISTS[k];
+            if (a.kind == A_HEAD || !assistRowR[k].contains(x, y)) continue;
+            if (a.kind == A_TOGGLE) {
+                boolean on = !GameState.getAssist(a.id);
+                GameState.setAssist(a.id, on);
+                getContext().getSharedPreferences("secondscreen", 0)
+                        .edit().putBoolean("assist_" + a.id, on).apply();
+            } else if (a.kind == A_ACTION) {
+                GameState.assistAction(a.id);
+                assistFlash(k, "DONE");
+            } else {
+                // handed over once Link stands normally in a dungeon or outside
+                int res = GameState.giveItem(a.id);
+                if (res > 0) {
+                    assistGiveRow = k;
+                    assistFlashRow = -1;
+                } else {
+                    assistFlash(k, res < 0 ? "IN DUNGEONS" : "NOT NOW");
+                }
+            }
+            return;
+        }
+    }
+
     // A tap on the settings list (from onTouchEvent, once it's known not to be a drag).
     private void settingsTap(float x, float y) {
         if (nativeBroken || y < settingsListTop || y > settingsListBot) return;
-        for (int i = 0; i < settingsRowR.length; i++) {
-            if (!settingsRowR[i].contains(x, y)) continue;
+        for (int k = 0; k < visCount; k++) {
+            if (!settingsRowR[k].contains(x, y)) continue;
+            int i = visRows[k];
+            if (i == ROW_ASSISTS) {
+                assistsMode = true;
+                assistsScroll = 0;
+                return;
+            }
+            if (i >= ROW_RANDO0) {
+                // cycle the seed's setting; it's live at once and kept for
+                // the next launch (a newly generated seed starts from its own)
+                int id = i - ROW_RANDO0, cur = randoSetting(id);
+                if (cur < 0) return;
+                int next = (cur + 1) % RANDO_VALUES[id].length;
+                GameState.setRandoSetting(id, next);
+                getContext().getSharedPreferences("secondscreen", 0)
+                        .edit().putInt("rando_" + id, next).apply();
+                return;
+            }
+            if (i == ROW_CHANGE_ROM) {
+                // Pick another randomizer seed, or the US ROM to go back to the
+                // C port; the setup screen restarts the app once it's done.
+                android.content.Intent pick = new android.content.Intent(getContext(), SetupActivity.class);
+                pick.putExtra(SetupActivity.EXTRA_CHANGE_ROM, true);
+                pick.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(pick);
+                return;
+            }
+            if (i == ROW_NEW_SEED) {
+                // make a seed through alttpr.com; Play there restarts into it
+                android.content.Intent seed = new android.content.Intent(getContext(), SeedActivity.class);
+                seed.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(seed);
+                return;
+            }
+            if (i == ROW_SPOILER) {
+                if (loadSpoiler()) {
+                    spoilerMode = true;
+                    spoilerRevealed = false;
+                    spoilerScroll = 0;
+                    spoilerFling = 0;
+                    spoilerWrapW = -1;
+                }
+                return;
+            }
             if (i == 0) {
                 scanStateSlots();
                 statesMode = true;
@@ -1123,9 +1439,11 @@ public class MinimapView extends View {
                 // and switching it off mid-track would leave the current .pcm
                 // playing over a paused SPC - so this waits for a restart too
                 msuOn = !msuOn;
-                updateIni("[Sound]", "EnableMSU", msuOn ? msuOnValue : "false");
+                // seeds play .pcm packs only, so "opuz" wouldn't switch them on
+                updateIni("[Sound]", "EnableMSU",
+                        msuOn ? (emulatorMode() ? "true" : msuOnValue) : "false");
             } else {
-                int f = i - 12;
+                int f = i - ROW_FEAT0;
                 boolean on = (GameState.getFeatures() & FEAT_MASKS[f]) == 0;
                 GameState.setFeature(FEAT_MASKS[f], on);
                 updateIni(FEAT_SECTIONS[f], FEAT_KEYS[f], on ? "1" : "0");
@@ -1190,7 +1508,7 @@ public class MinimapView extends View {
 
     // The settings-screen save state; slot 0 is reserved for the Autosave option.
     private java.io.File stateFile() {
-        return new java.io.File(getContext().getExternalFilesDir(null), "saves/save1.sav");
+        return new java.io.File(savesDir(), "save1.sav");
     }
 
     private void rowFlashSet(int row, String text) {
@@ -1298,6 +1616,131 @@ public class MinimapView extends View {
         }
     }
 
+    private java.io.File spoilerFile() {
+        return new java.io.File(getContext().getExternalFilesDir(null), SeedActivity.SPOILER_FILE);
+    }
+
+    private boolean loadSpoiler() {
+        java.io.File f = spoilerFile();
+        if (!f.isFile()) return false;
+        try {
+            spoilerRaw = SpoilerText.lines(new String(AlttprClient.readFile(f), "UTF-8"));
+            return true;
+        } catch (java.io.IOException e) {
+            Log.w("MinimapView", "spoiler unreadable", e);
+            return false;
+        }
+    }
+
+    // line kinds: 0 entry, 1 "# " section, 2 "## " sub-section
+    private void wrapSpoiler(float width) {
+        spoilerLines.clear();
+        spoilerKinds.clear();
+        boolean pastSettings = false;
+        for (String raw : spoilerRaw) {
+            int kind = raw.startsWith("## ") ? 2 : raw.startsWith("# ") ? 1 : 0;
+            String t = kind == 2 ? raw.substring(3) : kind == 1 ? raw.substring(2) : raw;
+            // before SHOW SPOILERS only the seed info and settings are shown
+            if (kind == 1 && !t.equals("Seed") && !t.equals("Settings") && !t.equals("No spoiler log")) {
+                pastSettings = true;
+            }
+            if (pastSettings && !spoilerRevealed) break;
+            setSpoilerPaint(kind);
+            while (true) {
+                int n = spoilerPaint.breakText(t, true, width, null);
+                if (n >= t.length()) {
+                    spoilerLines.add(t);
+                    spoilerKinds.add(kind);
+                    break;
+                }
+                // break at a space past the continuation indent, else mid-word
+                int cut = t.lastIndexOf(' ', n);
+                if (cut <= 4) cut = Math.min(t.length(), Math.max(5, n));
+                spoilerLines.add(t.substring(0, cut));
+                spoilerKinds.add(kind);
+                String rest = t.substring(cut).trim();
+                if (rest.isEmpty()) break;
+                t = "    " + rest;   // indent the continuation
+            }
+        }
+        spoilerWrapW = width;
+        spoilerWrapRevealed = spoilerRevealed;
+    }
+
+    private void setSpoilerPaint(int kind) {
+        spoilerPaint.setTypeface(kind == 0 ? android.graphics.Typeface.DEFAULT : android.graphics.Typeface.DEFAULT_BOLD);
+        spoilerPaint.setTextSize(kind == 1 ? 26 * u : kind == 2 ? 22 * u : 20 * u);
+        spoilerPaint.setColor(kind == 1 ? COL_GOLD : kind == 2 ? Color.rgb(214, 180, 110) : Color.rgb(222, 222, 228));
+    }
+
+    private float spoilerLineH(int kind) {
+        return kind == 1 ? 44 * u : kind == 2 ? 34 * u : 28 * u;
+    }
+
+    private void drawSpoilerPanel(Canvas c, RectF r) {
+        drawText(c, "SPOILER LOG", r.centerX() - textWidth("SPOILER LOG", 3 * u) / 2, r.top + 18 * u, 3 * u);
+        spoilerBackR.set(r.left + 20 * u, r.top + 12 * u, r.left + 110 * u, r.top + 50 * u);
+        fill.setColor(Color.rgb(28, 28, 28));
+        c.drawRoundRect(spoilerBackR, 8 * u, 8 * u, fill);
+        stroke.setStrokeWidth(3 * u); stroke.setColor(COL_GOLD_DARK);
+        c.drawRoundRect(spoilerBackR, 8 * u, 8 * u, stroke);
+        drawText(c, "BACK", spoilerBackR.centerX() - textWidth("BACK", 2.2f * u) / 2,
+                spoilerBackR.centerY() - 9 * u, 2.2f * u);
+        if (spoilerRaw == null) return;
+
+        float left = r.left + 28 * u, width = r.width() - 64 * u;
+        if (width != spoilerWrapW || spoilerRevealed != spoilerWrapRevealed) wrapSpoiler(width);
+        spoilerListTop = r.top + 62 * u;
+        spoilerListBot = r.bottom - 16 * u;
+        float total = 0;
+        for (int k : spoilerKinds) total += spoilerLineH(k);
+        float buttonH = spoilerRevealed ? 0 : 90 * u;
+        spoilerMaxScroll = Math.max(0, total + buttonH - (spoilerListBot - spoilerListTop));
+
+        // a fling keeps the list moving after the finger lifts, slowing down
+        if (spoilerFling != 0 && !spoilerTouch) {
+            long now = System.nanoTime();
+            float dt = Math.min(0.05f, (now - spoilerFlingAt) / 1e9f);
+            spoilerFlingAt = now;
+            spoilerScroll += spoilerFling * dt;
+            spoilerFling *= (float) Math.pow(0.05, dt);
+            if (Math.abs(spoilerFling) < 40 * u || spoilerScroll <= 0 || spoilerScroll >= spoilerMaxScroll) spoilerFling = 0;
+        }
+        spoilerScroll = clamp(spoilerScroll, 0, spoilerMaxScroll);
+
+        c.save();
+        c.clipRect(r.left + 12 * u, spoilerListTop, r.right - 12 * u, spoilerListBot);
+        float y = spoilerListTop - spoilerScroll;
+        for (int i = 0; i < spoilerLines.size(); i++) {
+            int kind = spoilerKinds.get(i);
+            float h = spoilerLineH(kind);
+            if (y + h >= spoilerListTop && y <= spoilerListBot) {
+                setSpoilerPaint(kind);
+                c.drawText(spoilerLines.get(i), left, y + h - (kind == 1 ? 12 : 8) * u, spoilerPaint);
+            }
+            y += h;
+        }
+        if (!spoilerRevealed) {
+            spoilerRevealR.set(left, y + 20 * u, left + Math.min(width, 360 * u), y + 76 * u);
+            drawStateButton(c, spoilerRevealR, "SHOW SPOILERS", true);
+        } else {
+            spoilerRevealR.setEmpty();
+        }
+        c.restore();
+
+        if (spoilerMaxScroll > 0) {
+            float span = spoilerListBot - spoilerListTop;
+            float thumbH = Math.max(40 * u, span * span / (span + spoilerMaxScroll));
+            float thumbY = spoilerListTop + (span - thumbH) * (spoilerScroll / spoilerMaxScroll);
+            fill.setColor(Color.rgb(28, 28, 28));
+            dst.set(r.right - 20 * u, spoilerListTop, r.right - 14 * u, spoilerListBot);
+            c.drawRoundRect(dst, 3 * u, 3 * u, fill);
+            fill.setColor(COL_GOLD_DARK);
+            dst.set(r.right - 20 * u, thumbY, r.right - 14 * u, thumbY + thumbH);
+            c.drawRoundRect(dst, 3 * u, 3 * u, fill);
+        }
+    }
+
     private void drawStateButton(Canvas c, RectF b, String label, boolean enabled) {
         fill.setColor(enabled ? Color.rgb(40, 40, 40) : Color.rgb(20, 20, 20));
         c.drawRoundRect(b, 8 * u, 8 * u, fill);
@@ -1318,7 +1761,19 @@ public class MinimapView extends View {
     }
 
     private java.io.File savesDir() {
-        return new java.io.File(getContext().getExternalFilesDir(null), "saves");
+        // a randomizer's states can't load into the C port (or vice versa), so
+        // emulation mode keeps them apart (matches EmuFrontend_SaveLoadSlot)
+        return new java.io.File(getContext().getExternalFilesDir(null),
+                emulatorMode() ? "saves/rando" : "saves");
+    }
+
+    private boolean emulatorMode() {
+        if (nativeBroken) return false;
+        try {
+            return GameState.isEmulatorMode();
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     /** Re-read which of the picker's slots hold a state, plus their thumbnails. */
@@ -1457,8 +1912,10 @@ public class MinimapView extends View {
         String prefix = isDir ? "" : f.getName();
         String[] names = dir == null ? null : dir.list();
         if (names == null) return false;
+        // a randomizer seed plays standard MSU-1 .pcm tracks only
+        boolean pcmOnly = emulatorMode();
         for (String n : names) {
-            if (n.startsWith(prefix) && (n.endsWith(".pcm") || n.endsWith(".opuz")))
+            if (n.startsWith(prefix) && (n.endsWith(".pcm") || (!pcmOnly && n.endsWith(".opuz"))))
                 return true;
         }
         return false;
@@ -1972,6 +2429,41 @@ public class MinimapView extends View {
                     statesTouch = false;
                 }
             }
+            if (assistsTouch) {
+                if (action == MotionEvent.ACTION_MOVE) {
+                    if (Math.abs(y - assistsTouchStartY) > 18 * u) assistsScrolling = true;
+                    if (assistsScrolling)
+                        assistsScroll = clamp(assistsScroll + (assistsTouchLastY - y), 0, assistsMaxScroll);
+                    assistsTouchLastY = y;
+                } else {
+                    if (action == MotionEvent.ACTION_UP && !assistsScrolling && assistsMode)
+                        assistsTap(x, y);
+                    assistsTouch = false;
+                }
+            }
+            if (spoilerTouch) {
+                if (spoilerVelocity != null) spoilerVelocity.addMovement(ev);
+                if (action == MotionEvent.ACTION_MOVE) {
+                    if (Math.abs(y - spoilerTouchStartY) > 18 * u) spoilerScrolling = true;
+                    if (spoilerScrolling)
+                        spoilerScroll = clamp(spoilerScroll + (spoilerTouchLastY - y), 0, spoilerMaxScroll);
+                    spoilerTouchLastY = y;
+                } else {
+                    if (action == MotionEvent.ACTION_UP && spoilerScrolling && spoilerVelocity != null) {
+                        spoilerVelocity.computeCurrentVelocity(1000);
+                        spoilerFling = -spoilerVelocity.getYVelocity();
+                        spoilerFlingAt = System.nanoTime();
+                    } else if (action == MotionEvent.ACTION_UP && !spoilerScrolling && spoilerMode
+                            && spoilerRevealR.contains(x, y)) {
+                        spoilerRevealed = true;
+                    }
+                    if (spoilerVelocity != null) {
+                        spoilerVelocity.recycle();
+                        spoilerVelocity = null;
+                    }
+                    spoilerTouch = false;
+                }
+            }
             if (settingsTouch) {
                 if (action == MotionEvent.ACTION_MOVE) {
                     if (Math.abs(y - settingsTouchStartY) > 18 * u) settingsScrolling = true;
@@ -1980,7 +2472,7 @@ public class MinimapView extends View {
                     settingsTouchLastY = y;
                 } else {
                     if (action == MotionEvent.ACTION_UP && !settingsScrolling
-                            && tab == TAB_SETTINGS && !remapMode && !statesMode)
+                            && tab == TAB_SETTINGS && !remapMode && !statesMode && !spoilerMode && !assistsMode)
                         settingsTap(x, y);
                     settingsTouch = false;
                 }
@@ -2015,6 +2507,30 @@ public class MinimapView extends View {
         }
 
         if (tab == TAB_SETTINGS) {
+            if (assistsMode) {
+                if (assistsBackR.contains(x, y)) { leaveSubPanel(); return true; }
+                if (mapAreaR.contains(x, y)) {
+                    // taps and drag-scrolling in the list are resolved on MOVE/UP
+                    assistsTouch = true;
+                    assistsScrolling = false;
+                    assistsTouchStartY = assistsTouchLastY = y;
+                }
+                return true;
+            }
+            if (spoilerMode) {
+                if (spoilerBackR.contains(x, y)) { leaveSubPanel(); return true; }
+                if (mapAreaR.contains(x, y)) {
+                    // taps (SHOW SPOILERS) and drag/fling scrolling resolve on MOVE/UP
+                    spoilerTouch = true;
+                    spoilerScrolling = false;
+                    spoilerFling = 0;
+                    spoilerTouchStartY = spoilerTouchLastY = y;
+                    if (spoilerVelocity != null) spoilerVelocity.recycle();
+                    spoilerVelocity = android.view.VelocityTracker.obtain();
+                    spoilerVelocity.addMovement(ev);
+                }
+                return true;
+            }
             if (statesMode) {
                 if (statesBackR.contains(x, y)) { leaveSubPanel(); return true; }
                 if (mapAreaR.contains(x, y)) {
@@ -2123,6 +2639,13 @@ public class MinimapView extends View {
         statesMode = false;
         statesTouch = false;
         statesScroll = 0;
+        spoilerMode = false;
+        spoilerRevealed = false;
+        spoilerTouch = false;
+        spoilerFling = 0;
+        spoilerRaw = null;
+        assistsMode = false;
+        assistsTouch = false;
         armedRing = 0;   // leaving/changing tabs cancels a pending assignment
     }
 

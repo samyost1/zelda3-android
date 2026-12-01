@@ -62,6 +62,30 @@ public class GameState {
     /** Size of the frame grab takeStateThumbnail returns (matches second_screen.c). */
     public static final int THUMB_W = 128, THUMB_H = 112;
 
+    /** True when a real ROM (e.g. a Randomizer seed) runs on the SNES core instead
+     *  of the C port; its save states then live in saves/rando/. */
+    public static native boolean isEmulatorMode();
+
+    // Randomizer settings the running seed reads from its ROM (emulation mode);
+    // ids below, values are indexes into MinimapView's label lists. get returns
+    // -1 when the ROM isn't a randomizer seed (or is too old for that option).
+    public static final int RANDO_QUICKSWAP = 0, RANDO_HEART_BEEP = 1, RANDO_HEART_COLOR = 2,
+            RANDO_MENU_SPEED = 3, RANDO_REDUCE_FLASHING = 4;
+    public static native int getRandoSetting(int id);
+    public static native void setRandoSetting(int id, int value);
+
+    // Assists for seeds (emulation mode): see second_screen.c. Toggles 0-3 are
+    // infinite hearts/magic/bombs/arrows; actions 0-5 refill hearts/magic/
+    // bombs/arrows, add 300 rupees, all maps and compasses. giveItem takes a
+    // randomizer item id and returns 1 queued, -1 dungeon item outside a
+    // dungeon, 0 not possible.
+    public static native boolean assistsAvailable();
+    public static native void setAssist(int id, boolean on);
+    public static native boolean getAssist(int id);
+    public static native void assistAction(int action);
+    public static native int giveItem(int item);
+    public static native boolean givePending();
+
     /** Fills out (12 ints) with the button bound to each joypad command, -1 = unbound.
      *  Command order: Up, Down, Left, Right, Select, Start, A, B, X, Y, L, R. */
     public static native void getGamepadControls(int[] out);

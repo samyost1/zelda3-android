@@ -478,6 +478,9 @@ static bool HandleIniConfig(int section, const char *key, char *value) {
     } else if (StringEqualsNoCase(key, "Language")) {
       g_config.language = value;
       return true;
+    } else if (StringEqualsNoCase(key, "EmulatorRom")) {
+      g_config.emulator_rom = value[0] ? value : NULL;
+      return true;
     } else if (StringEqualsNoCase(key, "SecondScreenXItemRing") ||
                StringEqualsNoCase(key, "SecondScreenSwap") ||
                StringEqualsNoCase(key, "SecondScreenCrt")) {

@@ -1,3 +1,4 @@
+#include "emu_standalone.h"
 #include "zelda_rtl.h"
 #include "variables.h"
 #include "misc.h"
@@ -865,9 +866,16 @@ void SaveLoadSlot(int cmd, int which) {
   }
 }*/
 
+void EmuFrontend_SaveLoadSlot(int cmd, int which);  // main.c
+
 void SaveLoadSlot(int cmd, int which) {
   char name[128];
   SDL_RWops* rwops;
+
+  if (g_emu_standalone) {
+    EmuFrontend_SaveLoadSlot(cmd, which);
+    return;
+  }
 
   if (which & 256) {
     if (cmd == kSaveLoad_Save)

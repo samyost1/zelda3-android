@@ -15,6 +15,7 @@
 #include "zelda_rtl.h"
 #include "snes/ppu.h"
 #include "second_screen_tables.h"
+#include "emu_standalone.h"
 
 // Save-state thumbnail size, in the 8:7 shape of the 256x224 SNES picture.
 // The JNI/Java sides hardcode the same numbers (as the other render_* do).
@@ -47,7 +48,8 @@ void SS_ReadSram(uint8 *out, int n) {
 static int SS_ItemToSlot(uint8 item) {
   if (item >= 21) return 16;  // Bottle1..4 -> the bottle cell
   if (item == 0 || item > 20) return 0;
-  if (hud_inventory_order[0] != 0) {
+  // hud_inventory_order lives in RAM zelda3 added; a real ROM uses it for other things
+  if (!g_emu_standalone && hud_inventory_order[0] != 0) {
     for (int i = 0; i < 20; i++)
       if (hud_inventory_order[i] == item) return i + 1;
   }
@@ -61,7 +63,7 @@ int SS_GetEquippedSlot(void) { return SS_ItemToSlot(hud_cur_item); }
 // when the ItemSwitchLR feature is on) as a grid slot; 0 when nothing is
 // assigned or the feature is disabled.
 int SS_GetEquippedSlotX(void) {
-  if (!(enhanced_features0 & kFeatures0_SwitchLR)) return 0;
+  if (g_emu_standalone || !(enhanced_features0 & kFeatures0_SwitchLR)) return 0;
   return SS_ItemToSlot(hud_cur_item_x);
 }
 
@@ -236,11 +238,52 @@ bool SS_RenderGlyphSheet(uint32 *px) {
 
 // Letter sheet A-Z: 16 cols x 2 rows of 8x8; HUD tiles 0x150-0x15F (A-P) and
 // 0x160-0x169 (Q-Z), fixed white-on-outline palette.
+// 5x7 capitals for the letter sheet when the art comes from a randomizer ROM
+// (ss_rom_assets.c): seeds keep the Japanese HUD sheets, whose letter slots
+// hold kana or the randomizer's own labels instead of A-Z. One byte per row,
+// bit 4 = leftmost pixel.
+static const uint8 kSsFont5x7[26][7] = {
+  {0x0e, 0x11, 0x11, 0x1f, 0x11, 0x11, 0x11}, {0x1e, 0x11, 0x11, 0x1e, 0x11, 0x11, 0x1e},
+  {0x0e, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0e}, {0x1e, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1e},
+  {0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x1f}, {0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x10},
+  {0x0e, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0f}, {0x11, 0x11, 0x11, 0x1f, 0x11, 0x11, 0x11},
+  {0x0e, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0e}, {0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0c},
+  {0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11}, {0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1f},
+  {0x11, 0x1b, 0x15, 0x15, 0x11, 0x11, 0x11}, {0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11},
+  {0x0e, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0e}, {0x1e, 0x11, 0x11, 0x1e, 0x10, 0x10, 0x10},
+  {0x0e, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0d}, {0x1e, 0x11, 0x11, 0x1e, 0x14, 0x12, 0x11},
+  {0x0f, 0x10, 0x10, 0x0e, 0x01, 0x01, 0x1e}, {0x1f, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04},
+  {0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0e}, {0x11, 0x11, 0x11, 0x11, 0x11, 0x0a, 0x04},
+  {0x11, 0x11, 0x11, 0x15, 0x15, 0x15, 0x0a}, {0x11, 0x11, 0x0a, 0x04, 0x0a, 0x11, 0x11},
+  {0x11, 0x11, 0x0a, 0x04, 0x04, 0x04, 0x04}, {0x1f, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1f},
+};
+extern bool g_ss_assets_from_rom;
+
 bool SS_RenderLetterSheet(uint32 *px) {
   int w = 16 * 8, h = 2 * 8;
   if (!SS_AssetsReady()) return false;
-  SS_EnsureTiles();
   memset(px, 0, (size_t)w * h * 4);
+  if (g_ss_assets_from_rom) {
+    // white glyph with a dark outline, like the HUD letters it stands in for
+    for (int i = 0; i < 26; i++) {
+      int x0 = (i % 16) * 8, y0 = (i / 16) * 8;
+      for (int y = 0; y < 8; y++)
+        for (int x = 0; x < 8; x++) {
+          bool on = false, near = false;
+          for (int dy = -1; dy <= 1; dy++)
+            for (int dx = -1; dx <= 1; dx++) {
+              int gx = x + dx - 1, gy = y + dy;   // glyph sits at x 1..5, y 0..6
+              bool set = gx >= 0 && gx < 5 && gy >= 0 && gy < 7 && (kSsFont5x7[i][gy] >> (4 - gx)) & 1;
+              if (dx == 0 && dy == 0) on = set;
+              else near |= set;
+            }
+          if (on) px[(y0 + y) * w + x0 + x] = 0xfff8f8f8u;
+          else if (near) px[(y0 + y) * w + x0 + x] = 0xff282830u;
+        }
+    }
+    return true;
+  }
+  SS_EnsureTiles();
   for (int i = 0; i < 26; i++) {
     int id = i < 16 ? 0x150 + i : 0x160 + (i - 16);
     const uint8 *t = g_ss_tiles + id * 64;
@@ -571,6 +614,212 @@ void SS_SetGamepadControls(const int *in) {
   g_pending_controls_set = 1;
 }
 
+// ---- randomizer settings (emulation mode) ----
+// Cosmetic options z3randomizer reads from its own ROM while the game runs,
+// so changing the byte takes effect at once. Offsets and values match
+// alttpr.com's rom.js (and SeedBuilder.java). Values are indexes into the
+// tables below; the Android side has matching labels.
+enum {
+  kRando_Quickswap, kRando_HeartBeep, kRando_HeartColor, kRando_MenuSpeed,
+  kRando_ReduceFlashing, kRando_Count,
+};
+static const uint8 kRandoHeartBeep[5] = { 0x20, 0x40, 0x80, 0x10, 0x00 };  // normal half quarter double off
+static const uint8 kRandoMenuSpeed[4] = { 0x08, 0x10, 0xe8, 0x04 };        // normal fast instant slow
+static volatile int g_pending_rando[kRando_Count] = { -1, -1, -1, -1, -1 };
+
+// The seed's ROM when it's a z3randomizer one (alttpr.com, door/entrance
+// randomizer, Archipelago...), else NULL.
+static uint8 *SS_RandoRom(void) {
+  if (!g_emu_standalone) return NULL;
+  size_t size;
+  uint8 *rom = EmuStandalone_GetRom(&size);
+  if (!rom || size < 0x200000) return NULL;
+  const char *t = (const char *)rom + 0x7fc0;
+  if (memcmp(t, "VT ", 3) && memcmp(t, "ER", 2) && memcmp(t, "DR", 2) && memcmp(t, "AP", 2) &&
+      memcmp(t, "BM", 2))
+    return NULL;
+  return rom;
+}
+
+// Builds from 2021 on (ROM version 4+) have the heart color byte and the
+// reduce flashing option.
+static bool SS_RandoRomV4(const uint8 *rom) {
+  uint16 v = rom[0x7fe2] | rom[0x7fe3] << 8;
+  return v != 0xffff && v >= 4;
+}
+
+static int SS_IndexOf(const uint8 *tab, int n, uint8 v) {
+  for (int i = 0; i < n; i++)
+    if (tab[i] == v) return i;
+  return 0;
+}
+
+// Current value of a randomizer setting, or -1 when the running ROM has none.
+int SS_GetRandoSetting(int id) {
+  uint8 *rom = SS_RandoRom();
+  if (!rom || id < 0 || id >= kRando_Count) return -1;
+  if ((id == kRando_HeartColor || id == kRando_ReduceFlashing) && !SS_RandoRomV4(rom)) return -1;
+  int pending = g_pending_rando[id];
+  if (pending >= 0) return pending;
+  switch (id) {
+  case kRando_Quickswap: return rom[0x18004b] != 0;
+  case kRando_HeartBeep: return SS_IndexOf(kRandoHeartBeep, 5, rom[0x180033]);
+  case kRando_HeartColor: return rom[0x187020] & 3;
+  case kRando_MenuSpeed: return SS_IndexOf(kRandoMenuSpeed, 4, rom[0x180048]);
+  default: return rom[0x18017f] != 0;
+  }
+}
+
+void SS_SetRandoSetting(int id, int value) {
+  if (id >= 0 && id < kRando_Count && value >= 0)
+    g_pending_rando[id] = value;
+}
+
+static void SS_ApplyRandoSettings(void) {
+  uint8 *rom = SS_RandoRom();
+  for (int id = 0; id < kRando_Count; id++) {
+    int v = g_pending_rando[id];
+    if (v < 0) continue;
+    g_pending_rando[id] = -1;
+    if (!rom) continue;
+    switch (id) {
+    case kRando_Quickswap: rom[0x18004b] = v != 0; break;
+    case kRando_HeartBeep: rom[0x180033] = kRandoHeartBeep[v % 5]; break;
+    case kRando_HeartColor: if (SS_RandoRomV4(rom)) rom[0x187020] = v & 3; break;
+    case kRando_MenuSpeed: {
+      bool instant = v % 4 == 2;
+      rom[0x180048] = kRandoMenuSpeed[v % 4];
+      rom[0x6dd9a] = instant ? 0x20 : 0x11;
+      rom[0x6df2a] = instant ? 0x20 : 0x12;
+      rom[0x6e0e9] = instant ? 0x20 : 0x12;
+      break;
+    }
+    default: if (SS_RandoRomV4(rom)) rom[0x18017f] = v != 0; break;
+    }
+  }
+}
+
+// ---- assists (emulation mode, randomizer seeds) ----
+// Helpers for players starting out: hand over items, refill hearts/magic/
+// ammo, infinite hearts/magic/bombs/arrows, all maps and compasses.
+// Items go through the game's own receive routine (Link_ReceiveItem), called
+// between frames by the emulator (EmuStandalone_QueueCall) just like an NPC
+// handing something over, so progressive items, graphics and the HUD all
+// update the way they do in play. Refills use the game's own refill
+// counters; the infinite bombs/arrows/magic flags are the randomizer's own
+// (its escape assist uses them).
+enum { kAssist_InfHearts, kAssist_InfMagic, kAssist_InfBombs, kAssist_InfArrows, kAssist_Count };
+enum {
+  kAction_RefillHearts, kAction_RefillMagic, kAction_RefillBombs, kAction_RefillArrows,
+  kAction_AddRupees, kAction_MapsAndCompasses, kAction_Count,
+};
+static const uint32 kRandoLinkReceiveItem = 0x87999d;   // $07:999D in the 1.0 ROM
+static const uint32 kRandoHudRefreshIcon = 0x8ddb7f;    // $0D:DB7F
+static volatile uint8 g_assist_on[kAssist_Count];
+static uint8 g_assist_applied[kAssist_Count];
+static volatile uint32 g_assist_actions;
+static volatile int g_give_ring[16];
+static volatile unsigned g_give_wr, g_give_rd;
+
+static uint32 SS_RomFileOffset(uint32 ea) { return ((ea >> 16) & 0x7f) * 0x8000 + (ea & 0x7fff); }
+
+// The seed's ROM when it has the 1.0 routines the assists call, else NULL.
+static uint8 *SS_AssistRom(void) {
+  uint8 *rom = SS_RandoRom();
+  if (!rom) return NULL;
+  static const uint8 kReceiveItem[5] = { 0x8b, 0x4b, 0xab, 0xa5, 0x4d };   // PHB PHK PLB LDA $4D
+  static const uint8 kRefreshIcon[6] = { 0x8b, 0x4b, 0xab, 0x20, 0x99, 0xe3 };
+  if (memcmp(rom + SS_RomFileOffset(kRandoLinkReceiveItem), kReceiveItem, 5) ||
+      memcmp(rom + SS_RomFileOffset(kRandoHudRefreshIcon), kRefreshIcon, 6))
+    return NULL;
+  return rom;
+}
+
+bool SS_AssistsAvailable(void) { return SS_AssistRom() != NULL; }
+
+void SS_SetAssist(int id, bool on) {
+  if (id >= 0 && id < kAssist_Count) g_assist_on[id] = on;
+}
+
+bool SS_GetAssist(int id) {
+  return id >= 0 && id < kAssist_Count && g_assist_on[id];
+}
+
+void SS_AssistAction(int action) {
+  if (action >= 0 && action < kAction_Count) g_assist_actions |= 1u << action;
+}
+
+// Queue an item (randomizer item id) for Link. 1 = queued; -1 = a dungeon
+// item (key, big key, map, compass) asked for outside a dungeon; 0 = can't.
+int SS_GiveItem(int item) {
+  if (!SS_AssistRom() || item < 0 || item > 0xff) return 0;
+  bool dungeon_item = item == 0x24 || item == 0x25 || item == 0x32 || item == 0x33;
+  if (dungeon_item && g_ram[0x40c] == 0xff) return -1;   // cur_palace_index_x2: not in a palace
+  if (g_give_wr - g_give_rd >= 16) return 0;
+  g_give_ring[g_give_wr % 16] = item;
+  g_give_wr++;
+  return 1;
+}
+
+// Items asked for that Link hasn't received yet (he gets them once he's
+// standing normally in a dungeon or on the overworld).
+bool SS_GivePending(void) {
+  return g_give_wr != g_give_rd || (g_emu_standalone && EmuStandalone_PendingCalls() > 0);
+}
+
+static void SS_RunAssists(int equip_slot) {
+  if (!SS_AssistRom()) {
+    g_give_rd = g_give_wr;
+    g_assist_actions = 0;
+    return;
+  }
+  while (g_give_rd != g_give_wr) {
+    // item_receipt_method = 0: held up over Link's head, as from an NPC
+    EmuCall c = { kRandoLinkReceiveItem, 0, (uint8)g_give_ring[g_give_rd % 16], kEmuGate_LinkIdle, 1,
+                  { 0x2e9 }, { 0 } };
+    if (!EmuStandalone_QueueCall(&c)) break;
+    g_give_rd++;
+  }
+  if (equip_slot >= 1 && equip_slot <= 20) {
+    // what the randomizer's quickswap does: set the item, flag a HUD update
+    // ($7EBE00) and redraw the item box
+    EmuCall c = { kRandoHudRefreshIcon, 0, 0, kEmuGate_Gameplay, 2, { 0x202, 0xbe00 }, { (uint8)equip_slot, 1 } };
+    EmuStandalone_QueueCall(&c);
+  }
+
+  uint32 actions = g_assist_actions;
+  g_assist_actions &= ~actions;
+  if (actions & (1u << kAction_RefillHearts)) g_ram[0xf372] = g_ram[0xf36c];   // HeartsFiller = max health
+  if (actions & (1u << kAction_RefillMagic)) g_ram[0xf373] = 0x80;            // MagicFiller
+  if (actions & (1u << kAction_RefillBombs)) g_ram[0xf375] = g_ram[0xf370] ? g_ram[0xf370] : 10;
+  if (actions & (1u << kAction_RefillArrows)) g_ram[0xf376] = g_ram[0xf371] ? g_ram[0xf371] : 30;
+  if (actions & (1u << kAction_AddRupees)) {
+    int r = (g_ram[0xf360] | g_ram[0xf361] << 8) + 300;   // CurrentRupees; the HUD counts up
+    if (r > 999) r = 999;
+    g_ram[0xf360] = (uint8)r;
+    g_ram[0xf361] = (uint8)(r >> 8);
+  }
+  if (actions & (1u << kAction_MapsAndCompasses)) {
+    g_ram[0xf364] |= 0xfc; g_ram[0xf365] = 0xff;   // CompassField: every dungeon
+    g_ram[0xf368] |= 0xfc; g_ram[0xf369] = 0xff;   // MapField
+    g_ram[0xbe00] = 1;                              // UpdateHUDFlag
+  }
+
+  // infinite magic/bombs/arrows: the randomizer's flags at $7F50CA/C9/C8;
+  // written when switched, so the seed's own escape assist keeps working
+  static const uint32 kInfiniteFlag[kAssist_Count] = { 0, 0x150ca, 0x150c9, 0x150c8 };
+  for (int i = kAssist_InfMagic; i < kAssist_Count; i++) {
+    uint8 on = g_assist_on[i];
+    if (on || g_assist_applied[i]) g_ram[kInfiniteFlag[i]] = on;
+    g_assist_applied[i] = on;
+  }
+  // infinite hearts: top health back up in play (not once Link is down)
+  uint8 module = g_ram[0x10];
+  if (g_assist_on[kAssist_InfHearts] && (module == 0x07 || module == 0x09 || module == 0x0b) &&
+      g_ram[0xf36d] != 0 && g_ram[0xf36d] < g_ram[0xf36c])
+    g_ram[0xf36d] = g_ram[0xf36c];
+}
+
 // Called from the main loop right before ZeldaRunFrame (game thread).
 void SecondScreen_RunFrameHook(void) {
   // Track where Link last stood on the real overworld (for SS_GetIndoorExit).
@@ -584,6 +833,58 @@ void SecondScreen_RunFrameHook(void) {
     g_ss_outdoor_pos[1] = link_y_coord;
     g_ss_outdoor_pos[2] = overworld_screen_index;
     g_ss_has_outdoor = true;
+  }
+  if (g_emu_standalone) {
+    // Running a real ROM: the C port's feature bits and X item would poke
+    // zelda3's own state into the ROM's RAM, so they're dropped. Widescreen
+    // (the emulated PPU draws the extra columns), save states, the CRT
+    // filter, hiding the top HUD (done in VRAM by the emulator), touch equip,
+    // the assists and the randomizer's own settings work.
+    int wide = g_pending_widescreen;
+    if (wide >= 0) {
+      g_pending_widescreen = -1;
+      extern void ZeldaSetWidescreen(bool enable);
+      ZeldaSetWidescreen(wide != 0);
+    }
+    g_pending_features_on = g_pending_features_off = 0;
+    int equip = g_pending_equip_slot;
+    g_pending_equip_slot = g_pending_assign_x_slot = 0;
+    g_ss_hud_refresh = false;
+    SS_RunAssists(equip);
+    int hide = g_pending_hide_hud;
+    if (hide >= 0) {
+      g_pending_hide_hud = -1;
+      g_ss_hide_hud = hide != 0;
+    }
+    EmuStandalone_SetHideHud(g_ss_hide_hud);
+    SS_ApplyRandoSettings();
+    int crt = g_pending_crt_filter;
+    if (crt >= 0) {
+      g_pending_crt_filter = -1;
+      g_config.crt_filter = crt != 0;
+    }
+    if (g_pending_controls_set) {
+      g_pending_controls_set = 0;
+      GamepadMap_SetControls(g_pending_controls);
+    }
+    int cmd = g_pending_state_cmd;
+    if (cmd >= 0) {
+      int which = g_pending_state_slot;
+      g_pending_state_cmd = -1;
+      ZeldaApuLock();
+      SaveLoadSlot(cmd, which);
+      ZeldaApuUnlock();
+      if (cmd == kSaveLoad_Save)
+        g_ss_thumb_state = 1;
+    }
+    int sl = g_pending_saveload;
+    if (sl) {
+      g_pending_saveload = 0;
+      ZeldaApuLock();
+      SaveLoadSlot(sl == 1 ? kSaveLoad_Save : kSaveLoad_Load, 1);
+      ZeldaApuUnlock();
+    }
+    return;
   }
   int ws = g_pending_widescreen;
   if (ws >= 0) {

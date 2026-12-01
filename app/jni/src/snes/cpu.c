@@ -733,11 +733,25 @@ static void cpu_trb(Cpu* cpu, uint32_t low, uint32_t high) {
 }
 
 void HookedFunctionRts(int is_long);
+extern bool g_snes_standalone;  // snes.c
 
 static void cpu_doOpcode(Cpu* cpu, uint8_t opcode) {
 RESTART:
   switch(opcode) {
     case 0x00: { // brk imp
+      if (g_snes_standalone) {
+        // Running a real ROM: a plain BRK, not zelda3's patch points.
+        cpu_readOpcode(cpu);  // signature byte
+        cpu_pushByte(cpu, cpu->k);
+        cpu_pushWord(cpu, cpu->pc);
+        cpu_pushByte(cpu, cpu_getFlags(cpu));
+        cpu->cyclesUsed++;
+        cpu->i = true;
+        cpu->d = false;
+        cpu->k = 0;
+        cpu->pc = cpu_readWord(cpu, 0xffe6, 0xffe7);
+        break;
+      }
       uint32_t addr = (cpu->k << 16) | cpu->pc;
       switch (addr - 1) {
       case 0x7B269:  // Link_APress_LiftCarryThrow reads OOB
