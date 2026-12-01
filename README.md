@@ -1,13 +1,8 @@
-# zelda3-android: randomizer edition
-**This fork adds randomizer support.** Besides the regular game, the app can play [A Link to the Past Randomizer](https://alttpr.com) seeds and the Japanese 1.0 ROM ("Zelda no Densetsu: Kamigami no Triforce"), and it can generate new seeds itself through alttpr.com, with a spoiler log viewer on the bottom screen. Seeds run on the app's built-in SNES core, and the dual-screen map and inventory keep working. See [Randomizer seeds](#randomizer-seeds-and-the-japanese-rom) and the [screenshots](#screenshots) below.
+# zelda3-android
+A port of Zelda3 to Android with a second screen mod for dual screen devices like the AYN Thor.
 
-Forked from: https://github.com/samyost1/zelda3-android <br>
 Original Repository: https://github.com/snesrev/zelda3 <br>
 Based on: https://github.com/Waterdish/zelda3-android
-
----
-
-A port of Zelda3 to Android with a second screen mod for dual screen devices like the AYN Thor.
 
 The dual-screen mod was made with the help of Claude Code and opencode.
 
@@ -17,11 +12,13 @@ The second screen graphics are made from your ROM while the game runs, so there 
 
 This branch also builds the second screen for desktop/handheld Linux (SDL2), so the same UI runs on dual-screen Linux handhelds.
 
+The app can also play [A Link to the Past Randomizer](https://alttpr.com) seeds and the Japanese 1.0 ROM, and generate new seeds itself through alttpr.com. Seeds run on the built-in SNES core, and the bottom screen keeps working. See [Randomizer seeds](#randomizer-seeds-and-the-japanese-rom) and the [screenshots](#screenshots).
+
 ![](showcase.png)
 
 # Instructions
 
-1. Install the APK from this fork's [releases page](https://github.com/CHADALAK1/zelda3-android/releases), or build it yourself (see [Building](#building)). It uses the same app ID as the original app but a different signing key, so uninstall the original first, and back up `Android/data/com.dishii.zelda3/files` (saves, states and zelda3.ini) before you do.
+1. Install the APK from the releases page. Android 13 users: check the releases tab for the Android 13 version of the app.
 2. Launch the app and tap "Select ROM" when asked, then pick your "Legend of Zelda, The - A Link to the Past (USA)" rom file.
 3. That's it. The app extracts the game assets once and boots straight into the game. Every launch after that goes directly to the game.
 
