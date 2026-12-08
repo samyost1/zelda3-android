@@ -1,6 +1,6 @@
 /*
  * modeset - DRM Modesetting Example
  *
- * Written 2012 by David Rheinsberg <david.rheinsberg@gmail.com>
+ * Written 2012 by David Rheinsberg
  * Dedicated to the Public Domain.
  */
