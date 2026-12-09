@@ -9,7 +9,16 @@
 // display and ZELDA3_SECOND_SCREEN_TITLE overrides the window title for
 // systems that route windows by title. Software renderer so it can't fight
 // the game's GL context.
+//
+// Where the compositor leases a panel (gamescope on the AYN Thor), the screen
+// goes there instead of a window: the same software renderer draws into a
+// surface that dslease shows on the panel, and the panel's touchscreen is read
+// from its evdev node. ZELDA3_SECOND_SCREEN_CONNECTOR names the panel (default
+// DSI-1), ZELDA3_SECOND_SCREEN_TOUCH its touchscreen (default
+// bottom_touchscreen). Without a lease the window opens as before.
 #include <SDL.h>
+#include <dslease.h>
+#include <errno.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -123,6 +132,12 @@ static const char *const kPadButtonIni[17] = {
 // state
 static SDL_Window   *ss_win;
 static SDL_Renderer *ss_r;
+// the leased panel, when there is one: ss_r then draws into ss_surface
+static struct dsl_lease *ss_lease;
+static struct dsl_panel *ss_panel;
+static struct dsl_touch *ss_touch;
+static int           ss_rotation;
+static SDL_Surface  *ss_surface;
 static uint32_t      ss_winid;
 static int           W, H;
 static float         u = 1.0f;
@@ -970,8 +985,49 @@ bool SecondScreenSDL_Init(SDL_Window *main_window) {
 // Create the bottom window lazily on the other display, after the game has
 // drawn its first frames -- opening a second fullscreen window on the same
 // output mid-init can resize the game window under its GL renderer.
+static const char *env_or(const char *name, const char *fallback) {
+  const char *v = SDL_getenv(name);
+  return v && v[0] ? v : fallback;
+}
+
+static void close_lease(void) {
+  if (ss_r && ss_surface) { SDL_DestroyRenderer(ss_r); ss_r = NULL; }
+  if (ss_surface) { SDL_FreeSurface(ss_surface); ss_surface = NULL; }
+  dsl_touch_close(ss_touch); ss_touch = NULL;
+  dsl_panel_close(ss_panel); ss_panel = NULL;
+  dsl_lease_release(ss_lease); ss_lease = NULL;
+}
+
+// The panel leased from the compositor, drawn by a software renderer on a
+// surface of the panel's upright size. False (and nothing kept) without one.
+static bool open_leased_panel(void) {
+  ss_lease = dsl_lease_request(env_or("GAMESCOPE_WAYLAND_DISPLAY", NULL),
+                               env_or("ZELDA3_SECOND_SCREEN_CONNECTOR", "DSI-1"));
+  if (!ss_lease) return false;
+  struct dsl_kms_target target;
+  if (dsl_kms_find_target(dsl_lease_fd(ss_lease), dsl_lease_connector_id(ss_lease), &target) == 0)
+    ss_panel = dsl_panel_open(dsl_lease_fd(ss_lease), &target);
+  if (ss_panel) {
+    dsl_panel_upright_size(ss_panel, &W, &H);
+    ss_surface = SDL_CreateRGBSurfaceWithFormat(0, W, H, 32, SDL_PIXELFORMAT_RGB888);
+  }
+  if (ss_surface) ss_r = SDL_CreateSoftwareRenderer(ss_surface);
+  if (!ss_r) {
+    fprintf(stderr, "second screen: the leased panel cannot be used%s%s\n",
+            ss_surface ? ": " : "", ss_surface ? SDL_GetError() : "");
+    close_lease();
+    return false;
+  }
+  ss_rotation = target.rotation;
+  ss_touch = dsl_touch_open(env_or("ZELDA3_SECOND_SCREEN_TOUCH", "bottom_touchscreen"));
+  u = (W < H ? W : H) / 720.0f;
+  printf("second screen: leased panel, %dx%d upright, rotation %d (u=%.2f)\n", W, H, ss_rotation, u);
+  return true;
+}
+
 static bool ensure_window(void) {
-  if (ss_win) return true;
+  if (ss_win || ss_panel) return true;
+  if (open_leased_panel()) return true;
 
   printf("second screen: creating window...\n");
   fflush(stdout);
@@ -1091,6 +1147,24 @@ static void handle_tap(float x, float y) {
   }
 }
 
+// The leased panel's touches: a finger going down taps, as SDL_FINGERDOWN does
+// on the window.
+static void poll_lease_touch(void) {
+  struct dsl_touch_point point;
+  if (!ss_touch || !dsl_touch_read(ss_touch, &point) || !point.down) return;
+  float x, y;
+  dsl_touch_to_upright(&point, ss_rotation, &x, &y);
+  handle_tap(x * W, y * H);
+}
+
+static void present(void) {
+  SDL_RenderPresent(ss_r);
+  if (!ss_panel) return;
+  int ret = dsl_panel_present(ss_panel, ss_surface->pixels, ss_surface->pitch, DSL_FORMAT_XRGB8888);
+  if (ret != 0 && ret != -EBUSY)  // EBUSY: the last picture is not shown yet, this one is skipped
+    fprintf(stderr, "second screen: the leased panel failed (%d)\n", ret);
+}
+
 bool SecondScreenSDL_HandleEvent(const SDL_Event *e) {
   if (!ss_win) return false;
   switch (e->type) {
@@ -1118,14 +1192,22 @@ bool SecondScreenSDL_HandleEvent(const SDL_Event *e) {
   }
 }
 
+void SecondScreenSDL_Shutdown(void);
+
 void SecondScreenSDL_Update(void) {
   if (!ss_enabled) return;
   static uint32_t frame_no;
   frame_no++;
-  if (!ss_win) {
+  if (!ss_win && !ss_panel) {
     if (frame_no < 3) return;      // let the game settle its first GL frames
     if (!ensure_window()) return;  // disables itself on failure
   }
+  if (ss_lease && !dsl_lease_alive(ss_lease)) {
+    fprintf(stderr, "second screen: the compositor took the panel back\n");
+    SecondScreenSDL_Shutdown();
+    return;
+  }
+  poll_lease_touch();
   if (frame_no & 1) return;   // UI renders at 30fps
 
   // rebuild the renderer if the compositor resized us
@@ -1150,7 +1232,7 @@ void SecondScreenSDL_Update(void) {
       // engine still booting: quiet dark frame
       set_color(COL_BOX);
       SDL_RenderClear(ss_r);
-      SDL_RenderPresent(ss_r);
+      present();
       return;
     }
   }
@@ -1182,7 +1264,7 @@ void SecondScreenSDL_Update(void) {
   if ((in_house || special) && !has_last_outdoor && !have_exit) ui_mode = MODE_CINEMA;
   if (ui_mode != MODE_GAME) {
     draw_cinema();
-    SDL_RenderPresent(ss_r);
+    present();
     return;
   }
   if (!indoors && area < 0x80 && (module == 0x09 || module == 0x0B)) {
@@ -1215,7 +1297,7 @@ void SecondScreenSDL_Update(void) {
   draw_sidebar(W - side_w + 4 * u, 10 * u, side_w - 14 * u, H - tab_h - 14 * u, dungeon_mode);
   draw_tab_bar(tab_h);
 
-  SDL_RenderPresent(ss_r);
+  present();
 }
 
 static void destroy_textures(void) {
@@ -1249,6 +1331,11 @@ static void rebuild_renderer(int w2, int h2) {
 
 void SecondScreenSDL_Shutdown(void) {
   ss_enabled = false;
+  if (ss_panel) {
+    destroy_textures();
+    close_lease();
+    return;
+  }
   if (!ss_win) return;
   destroy_textures();
   SDL_DestroyRenderer(ss_r); ss_r = NULL;

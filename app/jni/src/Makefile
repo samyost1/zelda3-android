@@ -1,7 +1,7 @@
 TARGET_EXEC:=zelda3
 ROM:=tables/zelda3.sfc
 SRCS:=$(wildcard src/*.c src/platform/linux/*.c snes/*.c) third_party/gl_core/gl_core_3_1.c third_party/opus-1.3.1-stripped/opus_decoder_amalgam.c
-OBJS:=$(SRCS:%.c=%.o)
+OBJS=$(SRCS:%.c=%.o)
 PYTHON:=/usr/bin/env python3
 CFLAGS:=$(if $(CFLAGS),$(CFLAGS),-O2 -Werror) -I .
 CFLAGS:=${CFLAGS} $(shell sdl2-config --cflags) -DSYSTEM_VOLUME_MIXER_AVAILABLE=0
@@ -12,6 +12,10 @@ ifeq (${OS},Windows_NT)
     SDLFLAGS:=-Wl,-Bstatic $(shell sdl2-config --static-libs)
 else
     SDLFLAGS:=$(shell sdl2-config --libs) -lm
+    # The second screen on a panel the compositor leases (third_party/dslease, MIT).
+    SRCS+=$(wildcard third_party/dslease/src/*.c) third_party/dslease/protocol/drm-lease-v1-protocol.c
+    CFLAGS+=-I third_party/dslease/include -I third_party/dslease/protocol $(shell pkg-config --cflags libdrm wayland-client)
+    SDLFLAGS+=$(shell pkg-config --libs libdrm wayland-client)
 endif
 
 .PHONY: all clean clean_obj clean_gen
